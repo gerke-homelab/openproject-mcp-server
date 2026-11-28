@@ -1,3 +1,4 @@
+---
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
@@ -15,20 +16,24 @@ repos:
       - id: gitleaks
         args: [--config, .gitleaks.toml]
 
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.6
+  # Local hooks run the versions uv.lock pins, so a hook and CI never disagree.
+  - repo: local
     hooks:
       - id: ruff
-        args: [--fix]
+        name: ruff
+        entry: uv run ruff check --fix
+        language: system
+        types: [python]
+        require_serial: true
       - id: ruff-format
-
-  - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v2.4.1
-    hooks:
+        name: ruff format
+        entry: uv run ruff format
+        language: system
+        types: [python]
+        require_serial: true
       - id: mypy
-        args: [--ignore-missing-imports]
-        files: ^src/
-        additional_dependencies:
-          - pydantic>=2.13.5
-          - fastmcp>=3.4.6
-          - aiohttp>=3.14.3
+        name: mypy
+        entry: uv run mypy src/
+        language: system
+        pass_filenames: false
+        files: ^(src/|pyproject\.toml|uv\.lock)
