@@ -97,6 +97,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
+    defaults:
+      run:
+        # windows-latest defaults to PowerShell, where `"${UV_PYTHON}"` is an
+        # empty string; bash expands it on every OS.
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
