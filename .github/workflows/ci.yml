@@ -1,5 +1,5 @@
 ---
-name: Tests
+name: CI
 
 on:  # yamllint disable-line rule:truthy
   push:
@@ -8,8 +8,7 @@ on:  # yamllint disable-line rule:truthy
     branches: ["main"]
     types: [opened, synchronize, reopened]
 
-permissions:
-  contents: read
+permissions: {}
 
 # Superseded PR runs are cancelled; every main commit keeps its own result.
 concurrency:
@@ -28,6 +27,8 @@ jobs:
       code: ${{ steps.filter.outputs.code }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d  # v4.0.3
         id: filter
         # Only a pull_request has two refs to compare; other events run
@@ -44,8 +45,43 @@ jobs:
               - 'README.md'
               - 'docs/integration-test-setup.md'
 
-  test:
-    # Gated per step, so the job and its required context always report.
+  lint:
+    # Fail closed: a job skipped after a failed `needs` reports `skipped`,
+    # which satisfies a required check.
+    needs: detect-changes
+    if: >-
+      ${{ !cancelled() && (github.event_name != 'pull_request'
+      || needs.detect-changes.result != 'success'
+      || needs.detect-changes.outputs.code == 'true') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          version: "0.13.9"
+
+      - name: Install dependencies
+        run: uv sync --dev
+
+      - name: Ruff lint
+        run: uv run ruff check .
+
+      - name: Ruff format check
+        run: uv run ruff format --check .
+
+      - name: mypy
+        run: uv run mypy src/
+
+  # One cell per OS and Python version. The `test` job below is the required
+  # context; this job carries a different name so only one job reports `test`.
+  test-matrix:
+    # Gated per step, so the job always reports.
     # Fail closed: CODE is true whenever detection did not succeed.
     needs: detect-changes
     if: ${{ !cancelled() }}
@@ -56,11 +92,11 @@ jobs:
         || needs.detect-changes.outputs.code == 'true' }}
       # uv otherwise follows .python-version, and every job runs one interpreter.
       UV_PYTHON: ${{ matrix.python-version }}
-    # Linux jobs keep the `test (<version>)` names the main ruleset requires.
     name: >-
-      test (${{ matrix.python-version }}${{ matrix.os != 'ubuntu-latest'
-      && format(', {0}', matrix.os) || '' }})
+      pytest (${{ matrix.python-version }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -72,6 +108,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         if: env.CODE == 'true'
+        with:
+          persist-credentials: false
 
       - name: Install uv
         if: env.CODE == 'true'
@@ -79,9 +117,9 @@ jobs:
         with:
           version: "0.13.9"
 
-      - name: Set up Python ${{ matrix.python-version }}
+      - name: Set up Python
         if: env.CODE == 'true'
-        run: uv python install ${{ matrix.python-version }}
+        run: uv python install "${UV_PYTHON}"
 
       - name: Install dependencies
         if: env.CODE == 'true'
@@ -93,3 +131,20 @@ jobs:
         env:
           OPENPROJECT_URL: http://test.example.com
           OPENPROJECT_API_KEY: test-key
+
+  # Always runs, so the required `test` context reports even when the matrix
+  # is skipped, cancelled or partly failed; it passes only if every cell did.
+  test:
+    needs: test-matrix
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require every matrix cell
+        env:
+          MATRIX_RESULT: ${{ needs.test-matrix.result }}
+        run: |
+          if [ "${MATRIX_RESULT}" != "success" ]; then
+            echo "test matrix result: ${MATRIX_RESULT}" >&2
+            exit 1
+          fi
