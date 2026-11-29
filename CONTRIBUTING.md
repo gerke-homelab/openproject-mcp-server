@@ -46,6 +46,14 @@ The `test_full_sweep` test in `tests/unit/test_tags.py` enforces, per tool: exac
 
 Conventional commits with a required scope: `feat(scope):`, `fix(scope):`, `chore(scope):`, etc.
 
+Every commit on a PR needs a body after the subject that says what changed and
+why: the squash merge builds the commit on `main` from the commit messages. A
+body made only of `Key: value` trailers does not count, and `fixup!`, `squash!`
+and `amend!` commits fail the check; run `git rebase --autosquash origin/main`
+first. The `lint-title` job in `pr-title.yml` runs
+`scripts/check_commit_bodies.py`; run it locally with
+`python3 scripts/check_commit_bodies.py origin/main..HEAD`.
+
 For breaking changes, add a `BREAKING CHANGE:` footer in the PR description body:
 
 ```
@@ -70,6 +78,13 @@ Release Please reads the `BREAKING CHANGE:` footer and produces a major version 
 | `tests` | Test suite changes |
 | `release` | Release tooling, versioning |
 | `auth` | Authentication, API key handling |
+
+## Releases
+
+Release Please opens a release PR from the conventional commits on `main`.
+Merging it creates the tag, the GitHub Release and the changelog entry. No
+artifact is built or attached: the server is installed from a clone (see the
+README).
 
 ## Before opening a PR
 
