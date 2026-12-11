@@ -29,7 +29,7 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          version: "0.13.12"
+          version: "0.13.13"
       - name: Run yamllint
         run: uvx "yamllint@${YAMLLINT_VERSION}" -c .yamllint.yml .
 
@@ -50,7 +50,7 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          version: "0.13.12"
+          version: "0.13.13"
       - name: Run actionlint
         run: uvx --from "actionlint-py==${ACTIONLINT_PY_VERSION}" actionlint
 
@@ -74,7 +74,7 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          version: "0.13.12"
+          version: "0.13.13"
       - name: Run zizmor
         run: |
           cat > "${RUNNER_TEMP}/zizmor.yml" <<'ZIZMOR_CONFIG'
