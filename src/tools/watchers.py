@@ -3,6 +3,7 @@
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.utils.formatting import (
+    change_texts,
     format_error,
     format_failure,
     format_page_footer,
@@ -130,13 +131,14 @@ async def remove_watcher(work_package_id: int, user_id: int) -> str:
 async def get_activity(activity_id: int) -> str:
     """Get a single activity (comment or field change) by ID.
 
-    Activity IDs appear in list_work_package_activities output.
+    Activity IDs appear in the output of list_work_package_activities and, for
+    older comments, of get_work_package.
 
     Args:
         activity_id: The activity ID
 
     Returns:
-        Activity details including comment text and author
+        Author, date, full comment text and field changes
     """
     try:
         client = get_client()
@@ -151,6 +153,10 @@ async def get_activity(activity_id: int) -> str:
         comment = activity.get("comment", {})
         if isinstance(comment, dict) and comment.get("raw"):
             text += f"\n{comment['raw']}\n"
+        changes = change_texts(activity)
+        if changes:
+            text += "\n**Changes**:\n"
+            text += "".join(f"- {change}\n" for change in changes)
         return text
     except Exception as e:
         return format_error(f"Failed to get activity: {e!s}")

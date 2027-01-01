@@ -492,6 +492,26 @@ async def test_long_text_custom_field_bare_string(
         await client.delete_work_package(blank_id)
 
 
+async def test_a_shortened_comment_is_readable_by_its_id(
+    client: OpenProjectClient, fresh_wp: int
+) -> None:
+    from src.tools.watchers import get_activity
+    from src.tools.work_packages import get_work_package
+
+    older = "[AI:STATE] older " + "a" * 300 + " [AI:DECISION] end"
+    newest = "b" * 8000
+    comment = await client.add_work_package_comment(fresh_wp, older)
+    await client.add_work_package_comment(fresh_wp, newest)
+
+    detail = await get_work_package(fresh_wp)
+    line = next(x for x in detail.splitlines() if x.startswith(f"- #{comment['id']} "))
+    assert line.endswith("also contains [AI:DECISION]")
+    assert older not in detail
+    assert newest in detail
+    assert older in await get_activity(comment["id"])
+    assert older in await get_work_package(fresh_wp, all_comments=True)
+
+
 async def test_read_tools_name_authors_and_unset_fields(
     client: OpenProjectClient, fresh_wp: int, project_id: int, current_user_id: int
 ) -> None:

@@ -10,6 +10,8 @@ from src.client import UnconfirmedWriteError, ValueNotStoredError
 from src.utils.hal import activity_author, link_target
 
 __all__ = [
+    "change_texts",
+    "comment_text",
     "duration_hours",
     "format_error",
     "format_failure",
@@ -30,6 +32,10 @@ __all__ = [
 _CUSTOM_FIELD_RE = _re.compile(r"^customField\d+$")
 
 _DURATION = TypeAdapter(timedelta)
+
+_COMMENT_BUDGET = 8000
+_EXCERPT_LENGTH = 120
+_LABEL_RE = _re.compile(r"\[[A-Z]+:[A-Z_]+\]")
 
 _RELATION_WORDS = {
     "blocked": "blocked by",
@@ -106,6 +112,84 @@ def format_relation_for(rel: dict[str, Any], work_package_id: int) -> str:
 def format_project_status(project: dict) -> str:
     """Return the name of the project status, or "not set"."""
     return (project.get("_links", {}).get("status") or {}).get("title") or "not set"
+
+
+def comment_text(activity: dict[str, Any]) -> str:
+    """Return the comment of an activity, empty if it holds only field changes."""
+    return ((activity.get("comment") or {}).get("raw") or "").strip()
+
+
+def change_texts(activity: dict[str, Any]) -> list[str]:
+    """Return the field changes of an activity as plain text."""
+    return [change.get("raw") or "" for change in activity.get("details") or []]
+
+
+def _format_comment_line(activity: dict[str, Any], user_names: dict[str, str]) -> str:
+    """Format a comment as one line: ID, date, author, length and first words.
+
+    Labels such as ``[AI:DECISION]`` that come after the first words are named.
+    """
+    comment = comment_text(activity)
+    words = " ".join(comment.split())
+    excerpt = words[:_EXCERPT_LENGTH]
+    if len(words) > _EXCERPT_LENGTH:
+        excerpt += "…"
+    labels = [x for x in dict.fromkeys(_LABEL_RE.findall(words)) if x not in excerpt]
+    if labels:
+        excerpt += f" also contains {', '.join(labels)}"
+    date = (activity.get("createdAt") or "Unknown").split("T")[0]
+    author = activity_author(activity, user_names)
+    internal = "internal, " if activity.get("internal") else ""
+    return (
+        f"- #{activity.get('id', '?')} {date} {author}"
+        f" ({internal}{len(comment):,} characters): {excerpt}\n"
+    )
+
+
+def _format_comment_history(
+    activities: list[dict[str, Any]], user_names: dict[str, str], all_comments: bool
+) -> str:
+    """Format comments, oldest first, with a notice for all that is shortened.
+
+    The newest comment is always complete. Comments before it are complete while
+    the total stays within ``_COMMENT_BUDGET`` characters.
+    """
+    comments = sorted(
+        (a for a in activities if comment_text(a)),
+        key=lambda a: a.get("createdAt") or "",
+    )
+    first_full = 0
+    if not all_comments:
+        sizes = [len(comment_text(a)) for a in comments]
+        first_full = max(len(comments) - 1, 0)
+        while first_full and sum(sizes[first_full - 1 :]) <= _COMMENT_BUDGET:
+            first_full -= 1
+
+    text = "" if comments else "_No comments._\n"
+    if first_full:
+        text += (
+            f"_{first_full} older comment{'s' if first_full > 1 else ''} as one line"
+            " each; a line can hide a decision. Before you act on a decision or"
+            " change the plan, read the comment (`get_activity` with its # ID) or"
+            " all of them (`all_comments=true`)._\n"
+        )
+        for activity in comments[:first_full]:
+            text += _format_comment_line(activity, user_names)
+        text += "\n"
+    for activity in comments[first_full:]:
+        date = (activity.get("createdAt") or "Unknown").split("T")[0]
+        internal = ", internal" if activity.get("internal") else ""
+        text += f"**{activity_author(activity, user_names)}** ({date}{internal}):\n"
+        text += "".join(f"> {line}\n" for line in comment_text(activity).splitlines())
+        text += "\n"
+
+    changes = sum(len(change_texts(activity)) for activity in activities)
+    if changes:
+        text += (
+            f"_{changes} field change{'s' if changes > 1 else ''} not shown:"
+            " `list_work_package_activities`._\n"
+        )
+    return text
 
 
 def format_project_list(projects: list[dict]) -> str:
@@ -268,6 +352,7 @@ def format_work_package_detail(
     activities: list[dict] | None,
     user_names: dict[str, str] | None = None,
     relations_note: str = "",
+    all_comments: bool = False,
 ) -> str:
     """Format a single work package's full detail for AI consumption.
 
@@ -278,6 +363,7 @@ def format_work_package_detail(
         activities: List of activity dicts, or None if fetch failed (empty list = no activity).
         user_names: Names of activity authors by user ID.
         relations_note: Text that says that the relations are incomplete.
+        all_comments: Show every comment in full, without a limit.
 
     Returns:
         Formatted markdown string. All sections always present.
@@ -392,19 +478,8 @@ def format_work_package_detail(
     text += "\n### Activity\n"
     if activities is None:
         text += "_Unavailable (fetch error)._\n"
-    elif not activities:
-        text += "_No comments._\n"
     else:
-        for activity in activities:
-            user = activity_author(activity, user_names or {})
-            created_at = activity.get("createdAt", "")
-            date_part = created_at.split("T")[0] if created_at else "Unknown"
-            comment_raw = activity.get("comment", {}).get("raw", "").strip()
-            text += f"**{user}** ({date_part}):\n"
-            if comment_raw:
-                quoted = "\n".join(f"> {line}" for line in comment_raw.splitlines())
-                text += f"{quoted}\n"
-            text += "\n"
+        text += _format_comment_history(activities, user_names or {}, all_comments)
 
     return text
 
