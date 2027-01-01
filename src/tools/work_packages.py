@@ -1075,6 +1075,17 @@ def _due_before_today(current_day: date) -> dict[str, Any]:
     return {"dueDate": {"operator": "<>d", "values": ["", yesterday.isoformat()]}}
 
 
+def _priorities_above_default(priorities: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    default = next((p for p in priorities if p.get("isDefault")), None)
+    if default is None:
+        return []
+    return [
+        p
+        for p in priorities
+        if p.get("isActive") and p["position"] > default["position"]
+    ]
+
+
 @tracked_tool(
     tags={"read", "work-packages", "work-packages-read", "list_overdue_work_packages"}
 )
@@ -1476,10 +1487,7 @@ async def list_high_priority_work_packages(
     active_only: bool = True,
     page_size: int = 50,
 ) -> str:
-    """List work packages that have priority ID 3.
-
-    If "High" has another ID on this instance (see list_priorities), use
-    list_work_packages with priority_ids instead.
+    """List work packages with a priority above the default one.
 
     Args:
         project_id: Optional project ID to filter by
@@ -1501,12 +1509,7 @@ async def list_high_priority_work_packages(
     try:
         client = get_client()
 
-        # Build filters - assume priority ID 3 is "High"
-        # Users can override by using list_work_packages with specific priority_ids
-        filters_list: list[dict[str, Any]] = [
-            # Priority = 3 (typically "High" in OpenProject)
-            {"priority": {"operator": "=", "values": ["3"]}}
-        ]
+        filters_list = id_filter("type", "type_ids", type_ids)
 
         # Add status filter
         if active_only:
@@ -1520,13 +1523,21 @@ async def list_high_priority_work_packages(
                 {"assignee": {"operator": "=", "values": [str(assignee_id)]}}
             )
 
-        filters_list.extend(id_filter("type", "type_ids", type_ids))
-
-        filters = json.dumps(filters_list)
-
         # Validate page_size
         if page_size < 1 or page_size > 100:
             return format_error("page_size must be between 1 and 100")
+
+        priorities = await client.get_priorities()
+        high = _priorities_above_default(priorities["_embedded"]["elements"])
+        if not high:
+            return format_error(
+                "No active priority ranks above the default one. Use "
+                "list_work_packages with priority_ids (see list_priorities)."
+            )
+        high_ids = [p["id"] for p in high]
+        filters_list.extend(id_filter("priority", "priority_ids", high_ids))
+
+        filters = json.dumps(filters_list)
 
         result = await client.get_work_packages(
             project_id=project_id, filters=filters, page_size=page_size
@@ -1540,8 +1551,8 @@ async def list_high_priority_work_packages(
 
         # Format response
         text = f"🔴 **High Priority Work Packages**: {total} task(s)\n\n"
-        text += "💡 Note: This lists tasks with priority ID 3 (typically 'High').\n"
-        text += "   Use list_priorities to see all priority IDs in your instance.\n\n"
+        names = ", ".join(f"{p['name']} (ID {p['id']})" for p in high)
+        text += f"**Priorities**: {names}\n\n"
         text += format_work_package_list(work_packages)
 
         if total > page_size:

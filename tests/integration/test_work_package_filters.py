@@ -162,6 +162,41 @@ async def test_created_recently_counts_days_of_24_hours(
     assert (f"#{fresh_wp}:" in result) is expected
 
 
+async def test_high_priority_selects_only_priorities_above_the_default(
+    client: OpenProjectClient, call_tool: CallTool, project_id: int, wp_type_id: int
+) -> None:
+    priorities = extract_elements(await client.get_priorities())
+    default = next(p for p in priorities if p["isDefault"])
+    above = [
+        p for p in priorities if p["isActive"] and p["position"] > default["position"]
+    ]
+    if not above:
+        pytest.skip("No active priority above the default one on this instance")
+
+    created: dict[int, int] = {}
+    try:
+        for priority in (default, above[0]):
+            wp = await client.create_work_package(
+                {
+                    "project": project_id,
+                    "subject": "filter-test-priority",
+                    "type": wp_type_id,
+                    "priority_id": priority["id"],
+                }
+            )
+            created[priority["id"]] = wp["id"]
+
+        result = await call_tool(
+            "list_high_priority_work_packages", project_id=project_id, page_size=100
+        )
+
+        assert f"#{created[above[0]['id']]}:" in result
+        assert f"#{created[default['id']]}:" not in result
+    finally:
+        for wp_id in created.values():
+            await client.delete_work_package(wp_id)
+
+
 @pytest.mark.parametrize("param", ["created_after", "updated_after"])
 async def test_after_date_is_inclusive_and_excludes_earlier_work(
     client: OpenProjectClient,
