@@ -1,7 +1,8 @@
 """Work package management tools."""
 
-import asyncio
 import json
+import logging
+from collections.abc import Awaitable
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, ClassVar
 
@@ -11,6 +12,7 @@ from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ClearableInput, ToolInput
 from src.utils import dates
+from src.utils.concurrency import started
 from src.utils.dates import IsoDate
 from src.utils.formatting import (
     change_texts,
@@ -26,6 +28,8 @@ from src.utils.formatting import (
 )
 from src.utils.hal import activity_author, resolve_user_names
 from src.utils.id_filters import IdList, id_filter
+
+logger = logging.getLogger(__name__)
 
 
 # Pydantic models for type-safe input validation
@@ -1052,6 +1056,21 @@ async def list_work_package_activities(work_package_id: int) -> str:
         return format_error(f"Failed to list activities: {e!s}")
 
 
+async def _optional(request: Awaitable[dict[str, Any]]) -> dict[str, Any] | None:
+    try:
+        return await request
+    except Exception as e:
+        logger.info("Part of a work package is not available: %s", e)
+        return None
+
+
+async def _read_schema(client: Any, wp: dict[str, Any]) -> dict[str, Any]:
+    """Read the schema of a work package, which names its custom fields."""
+    path = wp["_links"]["schema"]["href"].partition("/api/v3")[2]
+    schema: dict[str, Any] = await client._request("GET", path)
+    return schema
+
+
 @tracked_tool(tags={"read", "work-packages", "work-packages-read", "get_work_package"})
 async def get_work_package(work_package_id: int, all_comments: bool = False) -> str:
     """Get full details of a single work package by ID.
@@ -1075,42 +1094,26 @@ async def get_work_package(work_package_id: int, all_comments: bool = False) -> 
     try:
         client = get_client()
 
-        # Fetch WP first — if this fails the whole call fails
-        wp = await client.get_work_package(work_package_id)
-
-        # Build relations filter
-        relations_filter = json.dumps(
-            [{"involved": {"operator": "=", "values": [str(work_package_id)]}}]
-        )
-
-        # Fetch form schema, relations, and activities in parallel
-        results = await asyncio.gather(
-            client._request(
-                "POST",
-                f"/work_packages/{work_package_id}/form",
-                {"lockVersion": wp.get("lockVersion", 0)},
-            ),
-            client.list_work_package_relations(relations_filter),
-            client.get_work_package_activities(work_package_id),
-            return_exceptions=True,
-        )
-
-        form_result = results[0]
-        relations_result = results[1]
-        activities_result = results[2]
-
-        form: dict[str, Any] | None = None
-        if isinstance(form_result, dict):
-            form = form_result
+        async with started(
+            _optional(client.get_work_package_activities(work_package_id))
+        ) as activities_request:
+            wp = await client.get_work_package(work_package_id)
+            schema = await _optional(_read_schema(client, wp))
+            activities_result = await activities_request
 
         relations: list[dict[str, Any]] | None = None
         relations_note = ""
-        if isinstance(relations_result, dict):
+        relations_result = wp.get("_embedded", {}).get("relations")
+        if relations_result is not None:
             relations_note = format_incomplete(relations_result)
-            relations = relations_result.get("_embedded", {}).get("elements", [])
+            relations = sorted(
+                relations_result.get("_embedded", {}).get("elements", []),
+                key=lambda relation: relation["id"],
+                reverse=True,
+            )
 
         activities: list[dict[str, Any]] | None = None
-        if isinstance(activities_result, dict):
+        if activities_result is not None:
             activities = activities_result.get("_embedded", {}).get("elements", [])
 
         comments = [a for a in activities or [] if comment_text(a)]
@@ -1118,7 +1121,7 @@ async def get_work_package(work_package_id: int, all_comments: bool = False) -> 
 
         return format_work_package_detail(
             wp,
-            form,
+            schema,
             relations,
             activities,
             user_names,

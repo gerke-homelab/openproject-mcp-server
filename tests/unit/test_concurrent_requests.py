@@ -1,0 +1,247 @@
+"""Requests that a tool sends at the same time, and the connections they share."""
+
+import asyncio
+from collections import defaultdict
+from collections.abc import Callable
+from contextlib import asynccontextmanager
+from unittest.mock import patch
+
+import pytest
+from aiohttp import web
+
+from src.client import OpenProjectClient
+from src.tools.projects import get_subprojects
+from src.tools.watchers import get_activity
+from src.tools.work_packages import get_work_package
+from src.utils.concurrency import started
+from src.utils.sessions import shared_sessions
+from tests.unit.live_shapes import activity, collection, relation, work_package
+
+WP = "/api/v3/work_packages/929"
+SCHEMA = "/api/v3/work_packages/schemas/12-1"
+ACTIVITIES = f"{WP}/activities"
+PROJECT = "/api/v3/projects/1"
+PROJECTS = "/api/v3/projects"
+
+
+class _Server:
+    """An OpenProject that answers from ``answers`` and records what it gets.
+
+    ``answers_after`` holds back the answer for one path until another arrives.
+    """
+
+    def __init__(self):
+        self.url = ""
+        self.requests: list[str] = []
+        self.connections: set = set()
+        self.cookies: list[str] = []
+        self.cancelled: list[str] = []
+        self.arrived: defaultdict[str, asyncio.Event] = defaultdict(asyncio.Event)
+        self.answers_after: dict[str, str] = {}
+        self.errors: dict[str, int] = {}
+        wp = work_package(929, "Phase J", customField3="5")
+        wp["_links"]["schema"] = {"href": SCHEMA}
+        ends = ((929, "Phase J"), (930, "Next"))
+        wp["_embedded"] = {
+            "relations": collection(
+                relation(77, "blocks", "blocked", *ends),
+                relation(78, "relates", "relates", *ends),
+            )
+        }
+        self.answers = {
+            WP: wp,
+            SCHEMA: {"_type": "Schema", "customField3": {"name": "Story Points"}},
+            ACTIVITIES: collection(activity(1, 5, "First comment.")),
+            "/api/v3/activities/1": activity(1, 5, "First comment."),
+            "/api/v3/principals": collection({"id": 5, "name": "Ada Author"}),
+            PROJECT: {"id": 1, "name": "Parent"},
+            PROJECTS: collection({"id": 2, "name": "Child", "active": True}),
+        }
+
+    async def handle(self, request: web.Request) -> web.Response:
+        self.requests.append(f"{request.method} {request.path}")
+        self.connections.add(request.transport)
+        self.cookies.append(request.headers.get("Cookie", ""))
+        self.arrived[request.path].set()
+        try:
+            if request.path in self.answers_after:
+                await self.arrived[self.answers_after[request.path]].wait()
+        except asyncio.CancelledError:
+            self.cancelled.append(request.path)
+            raise
+        status = self.errors.get(request.path, 200)
+        body = (
+            self.answers[request.path]
+            if status == 200
+            else {"message": f"error of {request.path}"}
+        )
+        return web.json_response(
+            body, status=status, headers={"Set-Cookie": "session=abc; Path=/"}
+        )
+
+
+@asynccontextmanager
+async def _serving():
+    server = _Server()
+    app = web.Application()
+    app.router.add_route("*", "/{path:.*}", server.handle)
+    runner = web.AppRunner(app, handler_cancellation=True)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    server.url = f"http://127.0.0.1:{runner.addresses[0][1]}"
+    try:
+        yield server
+    finally:
+        await runner.cleanup()
+
+
+async def _until(condition: Callable[[], bool]) -> None:
+    while not condition():
+        await asyncio.sleep(0.005)
+
+
+async def _get_work_package(server):
+    client = OpenProjectClient(base_url=server.url, api_key="k")
+    with patch("src.tools.work_packages.get_client", return_value=client):
+        return await get_work_package(929)
+
+
+async def _get_subprojects(server):
+    client = OpenProjectClient(base_url=server.url, api_key="k")
+    with patch("src.tools.projects.get_client", return_value=client):
+        return await get_subprojects(1)
+
+
+async def test_work_package_detail_needs_only_reads_of_three_resources():
+    async with _serving() as server:
+        text = await _get_work_package(server)
+
+    assert sorted(server.requests) == [
+        f"GET {WP}",
+        f"GET {ACTIVITIES}",
+        f"GET {SCHEMA}",
+    ]
+    assert "| Story Points | customField3 | 5 |" in text
+    assert "First comment." in text
+
+
+async def test_work_package_detail_lists_the_newest_relation_first():
+    async with _serving() as server:
+        text = await _get_work_package(server)
+
+    assert text.index("relates to #930") < text.index("blocks #930")
+
+
+async def test_slow_activities_do_not_delay_the_other_requests():
+    async with _serving() as server:
+        server.answers_after = {WP: ACTIVITIES, ACTIVITIES: SCHEMA}
+        text = await asyncio.wait_for(_get_work_package(server), 10)
+
+    assert "First comment." in text
+
+
+async def test_refused_work_package_gives_its_own_error_and_cancels_the_rest():
+    async with _serving() as server:
+        server.errors = {WP: 404, ACTIVITIES: 403}
+        early = await _get_work_package(server)
+        server.errors = {WP: 404}
+        server.arrived.clear()
+        server.answers_after = {WP: ACTIVITIES, ACTIVITIES: "never"}
+        late = await asyncio.wait_for(_get_work_package(server), 10)
+        await asyncio.wait_for(_until(lambda: server.cancelled == [ACTIVITIES]), 10)
+
+    assert early == late
+    assert f"error of {WP}" in late
+
+
+async def test_subprojects_and_their_parent_are_read_at_the_same_time():
+    async with _serving() as server:
+        server.answers_after = {PROJECT: PROJECTS, PROJECTS: PROJECT}
+        text = await asyncio.wait_for(_get_subprojects(server), 10)
+
+    assert "Subprojects of: Parent" in text
+    assert "**Child**" in text
+
+
+async def test_error_of_the_parent_project_wins_over_an_earlier_error():
+    async with _serving() as server:
+        server.errors = {PROJECT: 404, PROJECTS: 403}
+        server.answers_after = {PROJECT: PROJECTS}
+        text = await asyncio.wait_for(_get_subprojects(server), 10)
+
+    assert "Parent project #1 not found" in text
+    assert f"error of {PROJECT}" in text
+
+
+async def test_started_request_is_cancelled_when_the_caller_is_cancelled():
+    running = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def slow():
+        running.set()
+        try:
+            await asyncio.sleep(60)
+        finally:
+            stopped.set()
+
+    async def call():
+        async with started(slow()):
+            await asyncio.sleep(60)
+
+    caller = asyncio.ensure_future(call())
+    await running.wait()
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    assert stopped.is_set()
+
+
+async def test_requests_of_one_tool_call_share_a_connection_and_close_it():
+    async with _serving() as server:
+        client = OpenProjectClient(base_url=server.url, api_key="k")
+        with patch("src.tools.watchers.get_client", return_value=client):
+            text = await get_activity(1)
+            assert "Ada Author" in text
+            assert len(server.requests) == 2
+            assert len(server.connections) == 1
+            await asyncio.wait_for(
+                _until(lambda: all(c.is_closing() for c in server.connections)), 10
+            )
+
+            await get_activity(1)
+            assert len(server.connections) == 2
+
+
+async def test_shared_connection_keeps_no_cookies():
+    async with _serving() as server:
+        client = OpenProjectClient(base_url=server.url, api_key="k")
+        async with shared_sessions():
+            await client._request("GET", "/projects/1")
+            await client._request("GET", "/projects/1")
+
+    assert server.cookies == ["", ""]
+
+
+async def test_clients_do_not_share_a_connection():
+    async with _serving() as server:
+        async with shared_sessions():
+            for key in ("one", "two"):
+                client = OpenProjectClient(base_url=server.url, api_key=key)
+                await client._request("GET", "/projects/1")
+
+    assert len(server.connections) == 2
+
+
+async def test_concurrent_tool_calls_do_not_close_each_others_connection():
+    async with _serving() as server:
+        server.answers_after = {ACTIVITIES: PROJECT}
+        client = OpenProjectClient(base_url=server.url, api_key="k")
+        with patch("src.tools.work_packages.get_client", return_value=client):
+            slow = asyncio.ensure_future(get_work_package(929))
+            await server.arrived[ACTIVITIES].wait()
+            async with shared_sessions():
+                await client._request("GET", "/projects/1")
+            text = await slow
+
+    assert "First comment." in text

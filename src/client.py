@@ -24,6 +24,7 @@ import aiohttp
 import truststore
 
 from src.utils.id_filters import ID_LIST_SHAPE
+from src.utils.sessions import session_of
 
 # Configure logging
 logger = logging.getLogger(__name__)
@@ -471,6 +472,8 @@ class OpenProjectClient:
     # Base for exponential backoff (seconds): 1, 2, 4, ... per attempt.
     _BACKOFF_BASE: ClassVar[float] = 1.0
     _MAX_RETRY_AFTER: ClassVar[float] = 30.0
+    _MAX_CONNECTIONS: ClassVar[int] = 5
+    _MAX_IDLE_SECONDS: ClassVar[float] = 2.0
 
     def __init__(
         self,
@@ -567,6 +570,23 @@ class OpenProjectClient:
         backoff: float = cls._BACKOFF_BASE * (2**attempt)
         return backoff
 
+    def _new_session(self) -> aiohttp.ClientSession:
+        """Open a session that stores no cookies.
+
+        With a session cookie, OpenProject could use the login of the cookie in
+        place of the credential in the header. Idle connections expire early, before
+        common servers close them, so that a write does not meet a closed one.
+        """
+        return aiohttp.ClientSession(
+            connector=aiohttp.TCPConnector(
+                ssl=self.ssl_context,
+                limit=self._MAX_CONNECTIONS,
+                keepalive_timeout=self._MAX_IDLE_SECONDS,
+            ),
+            cookie_jar=aiohttp.DummyCookieJar(),
+            trace_configs=[_delivery_trace()],
+        )
+
     async def _request(
         self, method: str, endpoint: str, data: dict | None = None
     ) -> dict:
@@ -633,11 +653,7 @@ class OpenProjectClient:
         logger.debug(f"API Request: {method} {safe_url}")
         request_headers = await self._request_headers()
 
-        async with aiohttp.ClientSession(
-            connector=aiohttp.TCPConnector(ssl=self.ssl_context),
-            timeout=timeout,
-            trace_configs=[_delivery_trace()],
-        ) as session:
+        async with session_of(self, self._new_session) as session:
             attempt = 0
             while True:
                 delivery = _Delivery()
@@ -648,6 +664,7 @@ class OpenProjectClient:
                     "url": url,
                     "allow_redirects": method == "GET",
                     "trace_request_ctx": delivery,
+                    "timeout": timeout,
                     **build_content(request_headers),
                 }
                 if self.proxy:

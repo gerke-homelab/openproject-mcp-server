@@ -10,9 +10,12 @@ is applied.
 `src.server` imports the tool modules, which import this module.
 """
 
+import functools
 import inspect
 from dataclasses import dataclass
 from typing import Any
+
+from src.utils.sessions import shared_sessions
 
 
 @dataclass(frozen=True)
@@ -33,7 +36,8 @@ def tracked_tool(*args: Any, **kwargs: Any):
     Accepts the same arguments as `mcp.tool`. Records the decorated
     function's name (the `name` kwarg if given, else `fn.__name__`), its
     `tags`, and its full docstring into `_ALL_TOOLS`, then delegates to
-    `mcp.tool` and returns its result unchanged.
+    `mcp.tool` and returns its result unchanged. The requests of one call of an
+    async tool share their connections.
 
     Tools return text, so by default they have no output schema. With one,
     FastMCP sends every result a second time as JSON (`{"result": "..."}`),
@@ -48,7 +52,15 @@ def tracked_tool(*args: Any, **kwargs: Any):
         tags = frozenset(kwargs.get("tags") or set())
         doc = inspect.getdoc(fn) or ""
         _ALL_TOOLS[name] = ToolInfo(name=name, tags=tags, doc=doc)
-        return mcp.tool(*args, **kwargs)(fn)
+        if not inspect.iscoroutinefunction(fn):
+            return mcp.tool(*args, **kwargs)(fn)
+
+        @functools.wraps(fn)
+        async def call(*fn_args: Any, **fn_kwargs: Any) -> Any:
+            async with shared_sessions():
+                return await fn(*fn_args, **fn_kwargs)
+
+        return mcp.tool(*args, **kwargs)(call)
 
     return decorator
 
