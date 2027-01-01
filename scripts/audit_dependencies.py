@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 ACCEPTED = Path("accepted-advisories.toml")
 TEXT_FIELDS = ("id", "package", "reason", "link")
@@ -112,9 +113,11 @@ def load_accepted(path: Path) -> list[dict[str, Any]]:
     for entry in entries:
         name = entry.get("id", "an entry without id")
         for field in TEXT_FIELDS:
-            if not str(entry.get(field, "")).strip():
-                raise ValueError(f"{path}: {name} needs `{field}`")
-        if not entry["link"].startswith("https://"):
+            value = entry.get(field)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{path}: {name} needs text in `{field}`")
+        link = urlsplit(entry["link"])
+        if link.scheme != "https" or not (link.hostname or "").strip():
             raise ValueError(f"{path}: `link` of {name} must be an https URL")
         if type(entry.get("expires")) is not date:
             raise ValueError(f"{path}: `expires` of {name} must be a date")

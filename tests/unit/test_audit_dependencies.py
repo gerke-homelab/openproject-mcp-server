@@ -191,7 +191,20 @@ def test_acceptance_without_a_required_field_is_refused(tmp_path, field):
 
 
 @pytest.mark.parametrize(
-    "changes", [{"reason": " "}, {"link": "see chat"}, {"expires": "soon"}]
+    "changes",
+    [
+        *({field: 7} for field in ("id", "package", "reason", "link")),
+        {"reason": " "},
+        {"reason": False},
+        {"reason": []},
+        {"link": "see chat"},
+        {"link": "http://example.com/PYSEC-1"},
+        {"link": "https://"},
+        {"link": "https:///PYSEC-1"},
+        {"link": "https:// "},
+        {"expires": "soon"},
+    ],
+    ids=str,
 )
 def test_acceptance_with_an_unusable_value_is_refused(tmp_path, changes):
     path = _write_accepted(tmp_path / "accepted.toml", **changes)
