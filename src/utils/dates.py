@@ -2,7 +2,7 @@
 
 import json
 import re
-from datetime import date, datetime, time, timezone
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Annotated
 
 from pydantic import AfterValidator
@@ -28,8 +28,16 @@ def local_date(timestamp: str) -> date:
 
 def start_of_day(day: date) -> str:
     """Return the start of a day of the host as a UTC timestamp for a filter."""
-    midnight = datetime.combine(day, time()).astimezone(timezone.utc)
-    return midnight.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return _as_utc(datetime.combine(day, time()))
+
+
+def second_before(day: date) -> str:
+    """Return the last whole second before a day of the host, as a UTC timestamp."""
+    return _as_utc(datetime.combine(day, time()).astimezone() - timedelta(seconds=1))
+
+
+def _as_utc(moment: datetime) -> str:
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _check_iso_date(value: str) -> str:

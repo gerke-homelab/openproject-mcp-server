@@ -61,7 +61,7 @@ def set_host_midnight(
     """Return a function that gives the host a timezone with midnight at a moment."""
 
     def set_midnight(moment: datetime.datetime) -> None:
-        utc = moment.astimezone(datetime.timezone.utc)
+        utc = moment.astimezone(datetime.UTC)
         monkeypatch.setenv("TZ", f"TST+{utc:%H:%M:%S}")
         time.tzset()
 

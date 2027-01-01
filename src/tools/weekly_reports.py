@@ -47,7 +47,7 @@ class GetReportDataInput(ToolInput):
 
 _CLOSED_KEYWORDS = ("closed", "done", "resolved", "completed", "finished")
 _CLOSED_LOOKBACK = timedelta(days=30)
-_RELATION_BATCH = 300
+_ID_BATCH = 300
 
 
 _FULL_LISTS = {
@@ -197,14 +197,14 @@ class _Found:
 
 
 def _id_list(work_packages: list[dict]) -> str:
-    ids = sorted(wp["id"] for wp in work_packages)
+    ids = sorted({wp["id"] for wp in work_packages})
     more = ", ..." if len(ids) > RAW_ITEMS_LIMIT else ""
     return ", ".join(f"#{wp_id}" for wp_id in ids[:RAW_ITEMS_LIMIT]) + more
 
 
 async def _run_queries(
     client: Any,
-    project_id: int,
+    project_id: int | None,
     queries: list[dict[str, dict]],
     at_time: str | None = None,
 ) -> _Found:
@@ -235,24 +235,54 @@ async def _run_queries(
     return _Found(dated, undated, unread)
 
 
-async def _unchanged_since(
-    client: Any, project_id: int, day: date, end: str, work_packages: list[dict]
-) -> set[int]:
-    """Return the IDs whose version at the end was already valid when a day began.
+async def _states_before(
+    client: Any, day: date, work_packages: list[dict]
+) -> dict[int, dict]:
+    """Return work packages as they were before a day began, by ID.
 
-    Only for versions with an ``updatedAt`` after the end. A version keeps one
-    ``updatedAt``, so the same value at both times means the same version.
+    This defines the state at the end of a day. OpenProject drops the fraction of
+    the time that is read, and the state at a time includes a change made at that
+    time. The state at midnight thus holds all changes of the old day, but also a
+    change at 00:00:00.000 of the new day. Only the state one second earlier is
+    certain to be of the old day, and it can lack a change of the last second.
+
+    A work package that is not in the answer has no known state.
     """
-    if not work_packages:
-        return set()
-    query = {"status": _ANY_STATUS, "updatedAt": _between(end, "")}
-    earlier = await _run_queries(
-        client, project_id, [query], at_time=dates.start_of_day(day)
-    )
-    updated_at = {wp["id"]: wp["updatedAt"] for wp in earlier.dated}
-    return {
-        wp["id"] for wp in work_packages if updated_at.get(wp["id"]) == wp["updatedAt"]
-    }
+    states: dict[int, dict] = {}
+    ids = [str(wp["id"]) for wp in work_packages]
+    for start in range(0, len(ids), _ID_BATCH):
+        batch = ids[start : start + _ID_BATCH]
+        query = {"status": _ANY_STATUS, "id": {"operator": "=", "values": batch}}
+        try:
+            found = await _run_queries(
+                client, None, [query], at_time=dates.second_before(day)
+            )
+        except OpenProjectAPIError as e:
+            if not e.is_invalid_query:
+                raise
+            continue
+        states.update({wp["id"]: wp for wp in found.dated})
+    return states
+
+
+async def _changed_since(
+    client: Any, day: date, work_packages: list[dict]
+) -> tuple[list[dict], list[dict]]:
+    """Return the work whose version began since a day, and the unknown work.
+
+    A version has one ``updatedAt``, so the same value before the day means that
+    the version is older than the day.
+    """
+    changed = [wp for wp in work_packages if dates.local_date(wp["createdAt"]) >= day]
+    older = [wp for wp in work_packages if dates.local_date(wp["createdAt"]) < day]
+    states = await _states_before(client, day, older)
+    unknown = [wp for wp in older if wp["id"] not in states]
+    changed += [
+        wp
+        for wp in older
+        if wp["id"] in states and states[wp["id"]]["updatedAt"] != wp["updatedAt"]
+    ]
+    return changed, unknown
 
 
 async def _read_state_at_end(
@@ -260,44 +290,59 @@ async def _read_state_at_end(
 ) -> _Part:
     """Read the work of a past period as it was at the end of the period.
 
-    The ``updatedAt`` of a version can be later than the time that is read.
-    OpenProject merges quick changes by one user into one version, and the edit of
-    a comment moves the ``updatedAt`` of the version that holds the comment. Such
-    a version counts if it began in the period, or for closed work in the
-    look-back time.
+    The ``updatedAt`` of a version can be later than the end. OpenProject merges
+    quick changes by one user into one version, and the edit of a comment moves the
+    ``updatedAt`` of the version that holds the comment. Such a version counts if it
+    began in the period, or for closed work in the look-back time.
+
+    Not separable, because OpenProject reads whole seconds: an edited version that
+    began in the last second before a border, or exactly at the border, counts on
+    both sides of it. If work changed in the last second of the period and again
+    exactly at midnight, the change of the last second is not shown.
     """
-    end = dates.start_of_day(last + timedelta(days=1))
+    next_day = last + timedelta(days=1)
+    end = dates.start_of_day(next_day)
+    midnight = dates.parse_timestamp(end)
     queries = [
         {"status": _ANY_STATUS, "updatedAt": _between(dates.start_of_day(first), "")},
         *_closed_queries(first, last, closed_ids),
     ]
     found = await _run_queries(client, project_id, queries, at_time=end)
-    covered = [wp for wp in found.dated if _is_in_report(wp, first, last)]
+    existing = [
+        wp for wp in found.dated if dates.parse_timestamp(wp["createdAt"]) < midnight
+    ]
 
+    changed_at_midnight = [
+        wp for wp in existing if dates.parse_timestamp(wp["updatedAt"]) == midnight
+    ]
+    before = await _states_before(client, next_day, changed_at_midnight)
+    unknown = [wp for wp in changed_at_midnight if wp["id"] not in before]
+    states = [before.get(wp["id"], wp) for wp in existing]
+
+    covered = [wp for wp in states if _is_in_report(wp, first, last)]
     edited_later = [
         wp
-        for wp in found.dated
-        if dates.parse_timestamp(wp["updatedAt"]) > dates.parse_timestamp(end)
-        and wp not in covered
+        for wp in states
+        if dates.parse_timestamp(wp["updatedAt"]) >= midnight
+        and not _is_in_report(wp, first, last)
     ]
-    lookback = min(first, last - _CLOSED_LOOKBACK)
     closed = [wp for wp in edited_later if _is_closed(link_target(wp, "status").title)]
-    others = [wp for wp in edited_later if wp not in closed]
-    try:
-        unchanged = await _unchanged_since(client, project_id, first, end, others)
-        unchanged |= await _unchanged_since(client, project_id, lookback, end, closed)
-    except OpenProjectAPIError as e:
-        if not e.is_invalid_query:
-            raise
-        part = found.part(covered + edited_later)
+    lookback = min(first, last - _CLOSED_LOOKBACK)
+    for day, work_packages in (
+        (first, [wp for wp in edited_later if wp not in closed]),
+        (lookback, closed),
+    ):
+        changed, not_known = await _changed_since(client, day, work_packages)
+        covered += changed + not_known
+        unknown += not_known
+
+    part = found.part(covered)
+    if unknown:
         part.caveats.append(
-            "a comment was edited after the period, so these can be unchanged in it: "
-            f"{_id_list(edited_later)}"
+            "listed, but possibly unchanged in the period, because their earlier "
+            f"state is not known: {_id_list(unknown)}"
         )
-        return part
-    return found.part(
-        covered + [wp for wp in edited_later if wp["id"] not in unchanged]
-    )
+    return part
 
 
 async def _read_current_state(
@@ -343,8 +388,8 @@ async def _read_relations(client: Any, work_packages: list[dict]) -> dict:
     ids = [str(wp["id"]) for wp in work_packages]
     found: dict[int, dict] = {}
     unread = 0
-    for start in range(0, len(ids), _RELATION_BATCH):
-        batch = ids[start : start + _RELATION_BATCH]
+    for start in range(0, len(ids), _ID_BATCH):
+        batch = ids[start : start + _ID_BATCH]
         result = await client.list_work_package_relations(
             json.dumps([{"involved": {"operator": "=", "values": batch}}])
         )

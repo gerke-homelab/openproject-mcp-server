@@ -3,7 +3,7 @@
 import asyncio
 import json
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
@@ -31,7 +31,7 @@ STATUSES = [
 
 
 def _stamp(moment: datetime) -> str:
-    utc = moment.astimezone(timezone.utc)
+    utc = moment.astimezone(UTC)
     return f"{utc:%Y-%m-%dT%H:%M:%S}.{utc.microsecond // 1000:03}Z"
 
 
@@ -40,7 +40,7 @@ def _wp(wp_id: int, updated: datetime, created: datetime | None = None, status=1
     wp = work_package(
         wp_id,
         f"Work {wp_id}",
-        createdAt=_stamp(created or datetime(2025, 6, 1, tzinfo=timezone.utc)),
+        createdAt=_stamp(created or datetime(2025, 6, 1, tzinfo=UTC)),
         updatedAt=_stamp(updated),
     )
     wp["_links"]["status"] = link("statuses", status, name)
@@ -81,6 +81,9 @@ class FakeServer:
                 )
                 if (low and moment < low) or (high and moment > high):
                     return False
+            elif field == "id":
+                if str(wp["id"]) not in values:
+                    return False
             elif spec["operator"] == "=":
                 href = wp["_links"][field]["href"]
                 if href.rsplit("/", 1)[1] not in values:
@@ -105,7 +108,10 @@ class FakeServer:
     def _versions_at(self, timestamp: str) -> list[dict]:
         moment = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
         self._refuse_old_time(moment, timestamp)
-        created = [{**w, "updatedAt": w["createdAt"]} for w in self.work_packages]
+        created = [
+            {**w, "updatedAt": w["createdAt"], "began": w["createdAt"]}
+            for w in self.work_packages
+        ]
         versions = [
             {"began": version["updatedAt"], **version}
             for version in [*created, *self.earlier_versions, *self.work_packages]
@@ -143,7 +149,7 @@ class FakeServer:
             raise self.failures[url.path]
         if url.path == "/projects/4":
             return {"id": 4, "name": "Project"}
-        if url.path == "/projects/4/work_packages":
+        if url.path in ("/projects/4/work_packages", "/work_packages"):
             state = self._versions_at(timestamp) if timestamp else self.work_packages
             elements = [wp for wp in state if self._matches(wp, filters)]
         elif url.path == "/relations":
@@ -165,6 +171,7 @@ class FakeServer:
         return {
             "total": len(elements),
             "count": len(page),
+            "pageSize": size,
             "_embedded": {"elements": page},
         }
 
@@ -462,9 +469,143 @@ async def test_report_names_work_whose_later_edit_cannot_be_checked(op_server, h
 
     assert _ids(report) == {7, 8, 9, 10, 11, 12}
     assert report["metadata"]["incomplete"]["work_packages"] == (
-        "a comment was edited after the period, so these can be unchanged in it: "
-        "#7, #8, #10, #11, #12"
+        "listed, but possibly unchanged in the period, because their earlier state is "
+        "not known: #7, #8, #10, #11, #12"
     )
+
+
+@pytest.mark.parametrize(
+    ("began", "status"),
+    [
+        (datetime(2026, 1, 12), 1),
+        (datetime(2026, 1, 11, 23, 59, 59, 500_000), 1),
+        (datetime(2025, 12, 19), 12),
+        (datetime(2025, 12, 18, 23, 59, 59, 500_000), 12),
+    ],
+)
+async def test_a_version_that_began_at_a_border_counts_after_its_comment_is_edited(
+    op_server, host, began, status
+):
+    tz = host("America/New_York")
+    edited = datetime(2026, 1, 19, 9, tzinfo=tz)
+    op_server.work_packages = [
+        _began(_wp(7, edited, status=status), began.replace(tzinfo=tz)),
+        _began(
+            _wp(8, edited, status=status),
+            began.replace(tzinfo=tz) - timedelta(seconds=2),
+        ),
+    ]
+
+    report = await _data()
+
+    assert _ids(report) == {7}
+    assert "work_packages" not in report["metadata"]["incomplete"]
+
+
+async def test_closed_work_created_in_the_look_back_time_needs_no_earlier_state(
+    op_server, host
+):
+    tz = host("America/New_York")
+    created = datetime(2026, 1, 2, tzinfo=tz)
+    edited = datetime(2026, 1, 19, 9, tzinfo=tz)
+    op_server.work_packages = [_began(_wp(7, edited, created, status=12), created)]
+
+    report = await _data()
+
+    assert _ids(report) == {7}
+    assert "work_packages" not in report["metadata"]["incomplete"]
+    assert len(_work_package_queries(op_server)) == 2
+
+
+@pytest.mark.parametrize("created", [datetime(2025, 6, 1), datetime(2026, 1, 13)])
+async def test_a_change_at_midnight_after_the_period_does_not_show_in_it(
+    op_server, host, created
+):
+    tz = host("America/New_York")
+    midnight = datetime(2026, 1, 19, tzinfo=tz)
+    created = created.replace(tzinfo=tz)
+    inside = datetime(2026, 1, 14, tzinfo=tz)
+    op_server.earlier_versions = [_wp(7, inside, created, status=7)]
+    op_server.work_packages = [
+        _wp(7, midnight, created, status=12),
+        _wp(8, midnight, status=1),
+        _wp(9, midnight, created=midnight),
+    ]
+
+    report = await _data()
+
+    groups = report["data"]["work_packages"]
+    assert _ids(report) == {7}
+    assert [wp["id"] for wp in groups["in_progress"]] == [7]
+    assert "work_packages" not in report["metadata"]["incomplete"]
+
+
+async def test_report_names_work_whose_state_before_midnight_is_refused(
+    op_server, host
+):
+    tz = host("America/New_York", datetime(2026, 1, 20, 12))
+    op_server.is_enterprise = False
+    op_server.work_packages = [_wp(7, datetime(2026, 1, 19, tzinfo=tz))]
+
+    report = await _data()
+
+    assert _ids(report) == {7}
+    note = report["metadata"]["incomplete"]["work_packages"]
+    assert note.endswith("because their earlier state is not known: #7")
+
+
+@pytest.mark.parametrize("gap", ["absent", "undated"])
+async def test_an_unknown_earlier_state_is_named_and_not_taken_for_a_change(
+    op_server, host, monkeypatch, gap
+):
+    tz = host("America/New_York")
+    edited = datetime(2026, 1, 19, 9, tzinfo=tz)
+    before = datetime(2026, 1, 5, tzinfo=tz)
+    op_server.work_packages = [_began(_wp(n, edited), before) for n in (7, 8)]
+    versions_at = op_server._versions_at
+
+    def versions_with_gap(timestamp):
+        versions = versions_at(timestamp)
+        if timestamp > "2026-01-13":
+            return versions
+        others = [wp for wp in versions if wp["id"] != 8]
+        return others if gap == "absent" else [*others, {"id": 8, "updatedAt": None}]
+
+    monkeypatch.setattr(op_server, "_versions_at", versions_with_gap)
+    monkeypatch.setattr(
+        op_server,
+        "_matches",
+        lambda wp, filters, matches=op_server._matches: (
+            wp["updatedAt"] is None or matches(wp, filters)
+        ),
+    )
+
+    report = await _data()
+
+    assert _ids(report) == {8}
+    assert report["metadata"]["incomplete"]["work_packages"] == (
+        "listed, but possibly unchanged in the period, because their earlier state is "
+        "not known: #8"
+    )
+
+
+async def test_report_asks_for_earlier_states_by_id_in_batches(
+    op_server, host, monkeypatch
+):
+    monkeypatch.setattr("src.tools.weekly_reports._ID_BATCH", 2, raising=False)
+    tz = host("America/New_York")
+    edited = datetime(2026, 1, 19, 9, tzinfo=tz)
+    before = datetime(2026, 1, 5, tzinfo=tz)
+    op_server.work_packages = [
+        *(_began(_wp(n, edited), before) for n in range(1, 6)),
+        _wp(6, datetime(2026, 1, 14, tzinfo=tz)),
+    ]
+
+    assert _ids(await _data()) == {6}
+
+    lookups = [(t, f) for t, f in _work_package_queries(op_server) if "id" in f]
+    assert {time for time, _ in lookups} == {"2026-01-12T04:59:59Z"}
+    assert [f["id"]["values"] for _, f in lookups] == [["1", "2"], ["3", "4"], ["5"]]
 
 
 @pytest.mark.parametrize("is_enterprise", [True, False])
