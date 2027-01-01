@@ -292,7 +292,7 @@ async def create_project(input: CreateProjectInput) -> str:
         return format_failure("create project", e)
 
 
-@tracked_tool(tags={"write", "projects", "projects-write", "add_subproject"})
+@tracked_tool(tags={"write", "projects", "projects-write", "admin", "add_subproject"})
 async def add_subproject(input: AddSubprojectInput) -> str:
     """Add a subproject to an existing project.
 

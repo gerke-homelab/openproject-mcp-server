@@ -12,7 +12,7 @@ import math
 import os
 import re
 import ssl
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -475,22 +475,34 @@ class OpenProjectClient:
     def __init__(
         self,
         base_url: str,
-        api_key: str,
+        api_key: str | None = None,
         proxy: str | None = None,
         ca_bundle: str | None = None,
+        *,
+        bearer_token: Callable[[], Awaitable[str]] | None = None,
+        unauthorized_hint: str = "Authentication failed. Please check your API key.",
     ):
         """
         Initialize the OpenProject client.
 
         Args:
             base_url: The base URL of the OpenProject instance
-            api_key: API key for authentication
+            api_key: API key for authentication. Give this or bearer_token.
             proxy: Optional HTTP proxy URL
             ca_bundle: Optional path to a CA bundle (PEM) trusted in addition to
                 the OS trust store. Needed only where the OS store lacks the
                 issuing CA, e.g. Linux containers or CI. Falls back to the
                 OPENPROJECT_CA_BUNDLE env var.
+            bearer_token: Returns the OAuth token of the user this client acts for
+            unauthorized_hint: What the user must do after a 401
+
+        Raises:
+            ValueError: If both credentials are given, or neither.
         """
+        if (api_key is None) == (bearer_token is None):
+            raise ValueError("Give exactly one of api_key and bearer_token")
+        self._bearer_token = bearer_token
+        self._unauthorized_hint = unauthorized_hint
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.proxy = proxy
@@ -508,21 +520,21 @@ class OpenProjectClient:
                     f"OPENPROJECT_CA_BUNDLE file not found: {self.ca_bundle}"
                 ) from None
 
-        # Setup headers with Basic Auth
         self.headers = {
-            "Authorization": f"Basic {self._encode_api_key()}",
             "Content-Type": "application/json",
             "Accept": "application/json",
             "User-Agent": f"OpenProject-MCP/{__version__}",
         }
+        if api_key is not None:
+            self.headers["Authorization"] = f"Basic {self._encode_api_key()}"
 
-        logger.info(
+        logger.debug(
             f"OpenProject Client initialized for: {self._without_credentials(self.base_url)}"
         )
         if self.proxy:
-            logger.info(f"Using proxy: {self._without_credentials(self.proxy)}")
+            logger.debug(f"Using proxy: {self._without_credentials(self.proxy)}")
         if self.ca_bundle:
-            logger.info(f"Using custom CA bundle: {self.ca_bundle}")
+            logger.debug(f"Using custom CA bundle: {self.ca_bundle}")
 
     def _without_credentials(self, text: str) -> str:
         return without_credentials(text, self.proxy, self.base_url)
@@ -531,6 +543,15 @@ class OpenProjectClient:
         """Encode API key for Basic Auth"""
         credentials = f"apikey:{self.api_key}"
         return base64.b64encode(credentials.encode()).decode()
+
+    async def _request_headers(self) -> dict[str, str]:
+        """Return the headers for one request, with this client's credential."""
+        if self._bearer_token is None:
+            return self.headers
+        return {
+            **self.headers,
+            "Authorization": f"Bearer {await self._bearer_token()}",
+        }
 
     @classmethod
     def _retry_delay(cls, attempt: int, headers: Any | None) -> float:
@@ -571,7 +592,7 @@ class OpenProjectClient:
             method,
             endpoint,
             aiohttp.ClientTimeout(total=30),
-            lambda: {"headers": self.headers, "json": data},
+            lambda headers: {"headers": headers, "json": data},
         )
 
     async def _send(
@@ -579,7 +600,7 @@ class OpenProjectClient:
         method: str,
         endpoint: str,
         timeout: aiohttp.ClientTimeout,
-        build_content: Callable[[], dict[str, Any]],
+        build_content: Callable[[dict[str, str]], dict[str, Any]],
     ) -> dict:
         """Send a request, and send it again only if that cannot repeat a write.
 
@@ -598,7 +619,8 @@ class OpenProjectClient:
             method: HTTP method
             endpoint: API endpoint path
             timeout: Limits for one attempt
-            build_content: Returns the headers and body arguments for one attempt
+            build_content: Takes the headers of the client, and returns the headers and
+                body arguments for one attempt
 
         Raises:
             OpenProjectAPIError: If OpenProject refused the request
@@ -609,6 +631,7 @@ class OpenProjectClient:
         is_write = method != "GET" and not endpoint.endswith("/form")
         safe_url = self._without_credentials(url)
         logger.debug(f"API Request: {method} {safe_url}")
+        request_headers = await self._request_headers()
 
         async with aiohttp.ClientSession(
             connector=aiohttp.TCPConnector(ssl=self.ssl_context),
@@ -625,7 +648,7 @@ class OpenProjectClient:
                     "url": url,
                     "allow_redirects": method == "GET",
                     "trace_request_ctx": delivery,
-                    **build_content(),
+                    **build_content(request_headers),
                 }
                 if self.proxy:
                     request_params["proxy"] = self.proxy
@@ -773,7 +796,7 @@ class OpenProjectClient:
         base_msg = f"API Error {status}: {response_text}"
 
         error_hints = {
-            401: "Authentication failed. Please check your API key.",
+            401: self._unauthorized_hint,
             403: "Access denied. The user lacks required permissions.",
             404: "Resource not found. Please verify the URL and resource exists.",
             407: "Proxy authentication required.",
@@ -1597,13 +1620,11 @@ class OpenProjectClient:
 
         Returns:
             Dict: User information including permissions
+
+        Raises:
+            Exception: If the request fails
         """
-        try:
-            # Get current user info which includes permissions
-            return await self._request("GET", "/users/me")
-        except Exception as e:
-            logger.error(f"Failed to check permissions: {e}")
-            return {}
+        return await self._request("GET", "/users/me")
 
     async def create_project(self, data: dict) -> dict:
         """
@@ -2155,7 +2176,7 @@ class OpenProjectClient:
           - 'file': binary part with the actual file bytes
         """
 
-        def build_content() -> dict[str, Any]:
+        def build_content(headers: dict[str, str]) -> dict[str, Any]:
             form = aiohttp.FormData()
             form.add_field(
                 "metadata",
@@ -2167,7 +2188,7 @@ class OpenProjectClient:
             )
             headers = {
                 name: value
-                for name, value in self.headers.items()
+                for name, value in headers.items()
                 if name.lower() != "content-type"
             }
             return {"headers": headers, "data": form}

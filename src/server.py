@@ -7,20 +7,26 @@ Main server file that initializes FastMCP and registers all tools.
 import asyncio
 import logging
 import os
+from typing import TYPE_CHECKING, Any
 
 from dotenv import load_dotenv
 from fastmcp import FastMCP
 
 from src.client import OpenProjectClient, without_credentials
+from src.config import load_http_settings
+from src.limits import MCP_BODY_BYTES, RequestGuard
+from src.log_format import FORMAT, LineFormatter
+
+if TYPE_CHECKING:
+    from src.remote import RemoteAccess
 
 # Load environment variables
 load_dotenv()
 
 # Configure logging
-logging.basicConfig(
-    level=os.getenv("LOG_LEVEL", "INFO"),
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-)
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+for _handler in logging.getLogger().handlers:
+    _handler.setFormatter(LineFormatter(FORMAT))
 logger = logging.getLogger(__name__)
 
 # Initialize FastMCP server
@@ -34,19 +40,42 @@ def _parse_tags(env_var: str) -> set[str] | None:
     return {t.strip() for t in val.split(",") if t.strip()}
 
 
-mcp = FastMCP(name="openproject-mcp")
+class OpenProjectMCP(FastMCP):
+    """A server that has no HTTP form without a login."""
+
+    def http_app(self, *args: Any, **kwargs: Any) -> Any:
+        """Build the HTTP app, or refuse if no login protects it."""
+        if self.auth is None or "auth" in kwargs:
+            raise RuntimeError(
+                "This server does not run over HTTP without a login. Set "
+                "OPENPROJECT_MCP_TRANSPORT=http and run openproject-mcp."
+            )
+        kwargs.setdefault("max_request_body_size", MCP_BODY_BYTES)
+        app = super().http_app(*args, **kwargs)
+        app.router.redirect_slashes = False
+        app.add_middleware(RequestGuard, mcp_path=app.state.path)
+        return app
+
+
+_http = load_http_settings(os.environ)
+
+mcp = OpenProjectMCP(name="openproject-mcp")
 
 _include_tags = _parse_tags("OPENPROJECT_MCP_INCLUDE_TAGS")
 _exclude_tags = _parse_tags("OPENPROJECT_MCP_EXCLUDE_TAGS")
+if _http and _exclude_tags is None:
+    _exclude_tags = {"admin"}
 if _include_tags:
     mcp.enable(tags=_include_tags, only=True)
 if _exclude_tags:
     mcp.disable(tags=_exclude_tags)
 
-# Initialize OpenProject client as global variable
-_client = None
+_client: OpenProjectClient | None = None
+_remote: "RemoteAccess | None" = None
 
-try:
+
+def _stdio_client() -> OpenProjectClient:
+    """Build the one client that stdio mode uses, from the API key."""
     base_url = os.getenv("OPENPROJECT_URL")
     api_key = os.getenv("OPENPROJECT_API_KEY")
     proxy = os.getenv("OPENPROJECT_PROXY")
@@ -56,21 +85,35 @@ try:
             "Missing required environment variables: OPENPROJECT_URL and OPENPROJECT_API_KEY must be set"
         )
 
-    _client = OpenProjectClient(base_url=base_url, api_key=api_key, proxy=proxy)
+    client = OpenProjectClient(base_url=base_url, api_key=api_key, proxy=proxy)
 
     logger.info("✅ OpenProject MCP Server initialized")
     logger.info(f"   Server: {without_credentials(base_url, base_url)}")
     logger.info(f"   Proxy: {without_credentials(proxy, proxy) if proxy else 'None'}")
+    if client.ca_bundle:
+        logger.info(f"   CA bundle: {client.ca_bundle}")
+    return client
 
-except Exception as e:
-    logger.error(f"❌ Failed to initialize OpenProject client: {e}")
-    raise
+
+if _http is None:
+    try:
+        _client = _stdio_client()
+    except Exception as e:
+        logger.error(f"❌ Failed to initialize OpenProject client: {e}")
+        raise
 
 
-# Dependency injection helper for tools
 def get_client():
-    """Get OpenProject client instance."""
-    return _client
+    """Return the client that acts for the caller.
+
+    Stdio has one client, which uses the API key. Over HTTP every call gets a new
+    client, which acts as the logged-in user.
+    """
+    if _http is None and _client is not None:
+        return _client
+    if _remote is None:
+        raise RuntimeError("The HTTP server has not been started")
+    return _remote.client()
 
 
 # Import ALL tool modules (decorators auto-register tools)
@@ -123,8 +166,20 @@ except RuntimeError as e:
 
 
 def main() -> None:
-    """Stdio entrypoint for `openproject-mcp` CLI script."""
-    mcp.run(transport="stdio")
+    """Entrypoint for the `openproject-mcp` CLI script: stdio, or HTTP if configured."""
+    global _remote
+    if _http is None:
+        mcp.run(transport="stdio")
+        return
+
+    from src.remote import RemoteAccess, serve
+
+    if any("admin" in (t.tags or set()) for t in asyncio.run(mcp.list_tools())):
+        logger.warning("Admin tools are active in HTTP mode")
+    _remote = RemoteAccess(
+        _http, os.environ["OPENPROJECT_URL"], os.getenv("OPENPROJECT_PROXY") or None
+    )
+    serve(mcp, _remote, _http)
 
 
 if __name__ == "__main__":
