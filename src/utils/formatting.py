@@ -7,6 +7,7 @@ from typing import Any
 from pydantic import TypeAdapter
 
 from src.client import UnconfirmedWriteError, ValueNotStoredError
+from src.time_limit import SETTING
 from src.utils.hal import activity_author, link_target
 
 __all__ = [
@@ -372,9 +373,14 @@ def format_work_package_list(
 
 
 def _unavailable(error: Exception) -> str:
-    """Say that a section is missing and why, in one line."""
-    cause = (str(error) or type(error).__name__).splitlines()[0][:300]
-    return f"_Unavailable (fetch error)._ Cause: {cause}\n"
+    """Say in one line that a section is missing and why.
+
+    Of a longer error, keep the first line and the line about the time limit.
+    """
+    cause, *details = (str(error) or type(error).__name__).splitlines()
+    text = f"_Unavailable (fetch error)._ Cause: {cause[:300]}"
+    limit = next((line for line in details if SETTING in line), None)
+    return f"{text}. {limit}\n" if limit else f"{text}\n"
 
 
 def format_work_package_detail(

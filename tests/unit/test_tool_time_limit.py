@@ -426,6 +426,8 @@ async def test_work_package_is_returned_when_only_its_activities_hang():
     activity = text.partition("### Activity")[2]
     assert "Cause: Timeout accessing" in activity
     assert "/work_packages/7/activities: no complete answer" in activity
+    assert "time limit of 5 s for one tool call is used up" in activity
+    assert "OPENPROJECT_MCP_TOOL_TIMEOUT" in activity
 
 
 async def test_wait_for_a_place_in_the_pool_is_no_connection_time(monkeypatch):
