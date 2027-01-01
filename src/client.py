@@ -76,9 +76,19 @@ def _retry_after_seconds(value: str) -> float | None:
     return max(0.0, seconds) if math.isfinite(seconds) else None
 
 
-def without_credentials(text: str) -> str:
-    """Remove ``user:password@`` from each URL in a text, for errors and logs."""
-    return re.sub(r"://\S*@", "://", text)
+def without_credentials(text: str, *configured_urls: str | None) -> str:
+    """Remove ``user:password@`` from each URL in a text, for errors and logs.
+
+    The credentials of a configured URL are removed by value, so that they are
+    found also if the URL has no scheme or is not valid.
+    """
+    for url in configured_urls:
+        url = url or ""
+        credentials, at, _ = (url.partition("://")[2] or url).rpartition("@")
+        if credentials:
+            for form in (credentials, quote(credentials, safe="%:/?#[]@!$&'()*+,;=")):
+                text = text.replace(form + at, "")
+    return re.sub(r"://[^/?#\s]*@", "://", text)
 
 
 class ValueNotStoredError(ValueError):
@@ -471,12 +481,15 @@ class OpenProjectClient:
         }
 
         logger.info(
-            f"OpenProject Client initialized for: {without_credentials(self.base_url)}"
+            f"OpenProject Client initialized for: {self._without_credentials(self.base_url)}"
         )
         if self.proxy:
-            logger.info(f"Using proxy: {without_credentials(self.proxy)}")
+            logger.info(f"Using proxy: {self._without_credentials(self.proxy)}")
         if self.ca_bundle:
             logger.info(f"Using custom CA bundle: {self.ca_bundle}")
+
+    def _without_credentials(self, text: str) -> str:
+        return without_credentials(text, self.proxy, self.base_url)
 
     def _encode_api_key(self) -> str:
         """Encode API key for Basic Auth"""
@@ -554,7 +567,7 @@ class OpenProjectClient:
         """
         url = f"{self.base_url}/api/v3{endpoint}"
         is_write = method != "GET" and not endpoint.endswith("/form")
-        safe_url = without_credentials(url)
+        safe_url = self._without_credentials(url)
         logger.debug(f"API Request: {method} {safe_url}")
 
         async with aiohttp.ClientSession(
@@ -590,9 +603,7 @@ class OpenProjectClient:
                         if isinstance(e, asyncio.TimeoutError)
                         else "Network error"
                     )
-                    failure = (
-                        f"{label} accessing {safe_url}: {without_credentials(str(e))}"
-                    )
+                    failure = f"{label} accessing {safe_url}: {self._without_credentials(str(e))}"
                 else:
                     if response.status < 400:
                         return self._parse_body(method, response.status, body, is_write)
@@ -602,7 +613,7 @@ class OpenProjectClient:
                 is_refused = (
                     status is not None
                     and 400 <= status < 500
-                    and not delivery.is_resent
+                    and not (is_write and delivery.is_resent)
                 )
                 if is_write and delivery.reached_server and not is_refused:
                     raise self._unconfirmed(method, status, failure)
@@ -661,10 +672,10 @@ class OpenProjectClient:
             parsed = json.loads(body)
         except json.JSONDecodeError:
             parsed = None
-        if isinstance(parsed, dict):
+        if isinstance(parsed, dict) and parsed:
             return parsed
         failure = (
-            f"The answer (HTTP {status}) is not a JSON object, so it is possibly not "
+            f"The answer (HTTP {status}) is not a JSON object with content, so it is possibly not "
             f"from OpenProject: {body[:200] or 'empty body'}"
         )
         if is_write:

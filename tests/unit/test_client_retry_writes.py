@@ -28,10 +28,12 @@ CUT_JSON = "cut json"
 EMPTY_BODY = "empty body"
 JSON_NULL = "json null"
 JSON_LIST = "json list"
+JSON_EMPTY = "json empty object"
 BODIES = {
     HTML_PAGE: b"<html>sign in</html>",
     CUT_JSON: b'{"id": 1, "na',
     EMPTY_BODY: b"",
+    JSON_EMPTY: b"{}",
     JSON_NULL: b"null",
     JSON_LIST: b"[1]",
 }
@@ -207,7 +209,7 @@ async def test_success_status_with_a_lost_body_is_reported_as_accepted(method):
 
 
 @pytest.mark.parametrize(
-    "fault", [HTML_PAGE, CUT_JSON, EMPTY_BODY, JSON_NULL, JSON_LIST]
+    "fault", [HTML_PAGE, CUT_JSON, EMPTY_BODY, JSON_NULL, JSON_LIST, JSON_EMPTY]
 )
 @pytest.mark.parametrize("method", ["POST", "PATCH"])
 async def test_write_with_an_unreadable_success_answer_is_unknown(method, fault):
@@ -220,7 +222,7 @@ async def test_write_with_an_unreadable_success_answer_is_unknown(method, fault)
 
 
 @pytest.mark.parametrize(
-    "fault", [HTML_PAGE, CUT_JSON, EMPTY_BODY, JSON_NULL, JSON_LIST]
+    "fault", [HTML_PAGE, CUT_JSON, EMPTY_BODY, JSON_NULL, JSON_LIST, JSON_EMPTY]
 )
 async def test_get_with_an_unreadable_success_answer_is_an_error(fault):
     async with FakeOpenProject([fault]) as server:
@@ -434,13 +436,33 @@ async def test_proxy_credentials_are_not_in_an_error_or_a_log(
     [
         ("url='http://u:p@h:1/x'", "url='http://h:1/x'"),
         ("http://u:p@h, https://v:q@i", "http://h, https://i"),
-        ("http://u:a/b@c#d@h", "http://h"),
         ("http://h/a mail a@b.test", "http://h/a mail a@b.test"),
+        ("http://h/x?m=a@b.test", "http://h/x?m=a@b.test"),
         ("http://h:1/x", "http://h:1/x"),
     ],
 )
 def test_credentials_are_removed_from_each_url(text, expected):
     assert without_credentials(text) == expected
+
+
+@pytest.mark.parametrize(
+    "proxy", ["u:pw@h:1", "http://u:p w@h:1", "http://u:p/w@c#d@h:1", "http://u:pw@h:1"]
+)
+def test_credentials_of_a_configured_url_are_removed_in_any_form(proxy):
+    scheme, separator, rest = proxy.rpartition("://")
+    clean = f"{scheme}{separator}{rest.rpartition('@')[2]}"
+    quoted = proxy.replace(" ", "%20")
+    text = f"bad proxy {proxy!r}, sent as {quoted}"
+    assert without_credentials(text, proxy) == f"bad proxy {clean!r}, sent as {clean}"
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+async def test_refused_get_is_sent_once_after_a_redirect(status):
+    redirect = reply(302, headers="Location: /api/v3/items/1\r\n")
+    async with FakeOpenProject([redirect, reply(status)] * 4) as server:
+        with pytest.raises(Exception, match=f"API Error {status}"):
+            await _call(server, "GET")
+    assert len(server.heads) == 2
 
 
 @pytest.mark.parametrize("charset", ["", "; charset=utf-8", "; charset=zlib"])

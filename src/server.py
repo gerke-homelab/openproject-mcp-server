@@ -59,8 +59,8 @@ try:
     _client = OpenProjectClient(base_url=base_url, api_key=api_key, proxy=proxy)
 
     logger.info("✅ OpenProject MCP Server initialized")
-    logger.info(f"   Server: {without_credentials(base_url)}")
-    logger.info(f"   Proxy: {without_credentials(proxy) if proxy else 'None'}")
+    logger.info(f"   Server: {without_credentials(base_url, base_url)}")
+    logger.info(f"   Proxy: {without_credentials(proxy, proxy) if proxy else 'None'}")
 
 except Exception as e:
     logger.error(f"❌ Failed to initialize OpenProject client: {e}")
