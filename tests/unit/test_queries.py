@@ -2,6 +2,8 @@
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 
 def _mock_client(responses: dict) -> MagicMock:
     client = MagicMock()
@@ -141,3 +143,27 @@ async def test_unstar_query():
         result = await unstar_query(query_id=9)
         assert "unstarred" in result.lower()
         mock.unstar_query.assert_called_once_with(9)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"column_names": []},
+        {"sort_by": ""},
+        {"sort_by": "updatedAt"},
+        {"sort_by": "updatedAt-DESC"},
+    ],
+)
+async def test_value_that_the_api_ignores_is_refused_before_the_write(fields):
+    from src.tools.queries import create_query, update_query
+
+    mock = _mock_client({})
+    with patch("src.tools.queries.get_client", return_value=mock):
+        for text in (
+            await create_query(name="q", **fields),
+            await update_query(query_id=9, name="q", **fields),
+        ):
+            assert "Nothing was written" in text
+            assert next(iter(fields)) in text
+    mock.create_query.assert_not_called()
+    mock.update_query.assert_not_called()

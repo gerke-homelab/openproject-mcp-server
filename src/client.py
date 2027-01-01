@@ -2118,11 +2118,15 @@ class OpenProjectClient:
 
     async def create_query(self, data: dict) -> dict:
         """Create a new saved query. `data` is the full HAL payload."""
-        return await self._request("POST", "/queries", data)
+        result = await self._request("POST", "/queries", data)
+        _verify_stored(result, data, "Query", "created")
+        return result
 
     async def update_query(self, query_id: int, data: dict) -> dict:
         """Update a saved query. `data` is the partial HAL payload."""
-        return await self._request("PATCH", f"/queries/{query_id}", data)
+        result = await self._request("PATCH", f"/queries/{query_id}", data)
+        _verify_stored(result, data, "Query", "updated")
+        return result
 
     async def delete_query(self, query_id: int) -> bool:
         """Delete a saved query by ID."""

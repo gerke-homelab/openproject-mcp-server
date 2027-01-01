@@ -1,8 +1,12 @@
 """Integration tests: saved queries."""
 
+import uuid
+from unittest.mock import patch
+
 import pytest
 
 from src.client import OpenProjectClient
+from src.tools.queries import create_query, update_query
 from tests.integration.conftest import extract_elements
 
 pytestmark = pytest.mark.integration
@@ -43,3 +47,48 @@ async def test_query_lifecycle(client: OpenProjectClient, project_id: int) -> No
         assert unstarred is not None
     finally:
         await client.delete_query(q_id)
+
+
+async def test_sort_and_columns_are_stored_or_reported(
+    client: OpenProjectClient, project_id: int
+) -> None:
+    name = f"integration-test-sort-{uuid.uuid4().hex}"
+    try:
+        with patch("src.tools.queries.get_client", return_value=client):
+            refused = await create_query(name, project_id, sort_by="updatedAt-DESC")
+            assert "Nothing was written" in refused
+            replaced = await create_query(name, project_id, sort_by="parent-asc")
+            assert "was created, but" in replaced
+            assert "sortBy: asked for id parent-asc" in replaced
+            stored = await create_query(
+                name, project_id, ["id", "due_date"], "updated_at-desc"
+            )
+            assert "✅" in stored
+            query_id = next(
+                q["id"]
+                for q in extract_elements(await client.get_queries(project_id))
+                if q["name"] == name
+            )
+            empty = await update_query(query_id, name=name, column_names=[])
+            assert "Nothing was written" in empty
+    finally:
+        for query in extract_elements(await client.get_queries(project_id)):
+            if query["name"] == name:
+                await client.delete_query(query["id"])
+
+
+@pytest.mark.parametrize("name", ["cf_2", "done_ratio", "updated_on", "assigned_to"])
+async def test_internal_column_name_raises_no_alarm(
+    client: OpenProjectClient, project_id: int, name: str
+) -> None:
+    query = await client.create_query(
+        {
+            "name": f"integration-test-alias-{uuid.uuid4().hex}",
+            "_links": {
+                "project": {"href": f"/api/v3/projects/{project_id}"},
+                "columns": [{"href": f"/api/v3/queries/columns/{name}"}],
+                "sortBy": [{"href": f"/api/v3/queries/sort_bys/{name}-desc"}],
+            },
+        }
+    )
+    await client.delete_query(query["id"])

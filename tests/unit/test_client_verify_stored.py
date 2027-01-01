@@ -253,3 +253,51 @@ async def test_single_field_tools_say_that_the_write_happened(tool, arguments, l
     assert "Work package #42 was updated" in text
     assert "Do not repeat the call" in text
     assert "Failed to" not in text
+
+
+def _query(sort_by="updatedAt-desc", columns=("id",)):
+    return {
+        "_links": {
+            "sortBy": [{"href": f"/api/v3/queries/sort_bys/{sort_by}"}],
+            "columns": [{"href": f"/api/v3/queries/columns/{c}"} for c in columns],
+        }
+    }
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [{"_links": {"sortBy": []}}, _query("id-asc"), _query(columns=("id", "type"))],
+)
+async def test_query_reports_sort_and_columns_that_were_not_stored(stored):
+    client, _ = _client(stored=stored)
+    with pytest.raises(ValueNotStoredError, match="Query #42 was created") as exc:
+        await client.create_query({"name": "q", **_query()})
+    assert "Do not repeat the call" in str(exc.value)
+    assert "dates" not in str(exc.value)
+    with pytest.raises(ValueNotStoredError, match="Query #42 was updated"):
+        await client.update_query(42, _query())
+
+
+@pytest.mark.parametrize(
+    ("sent", "stored"),
+    [
+        ("due_date", "dueDate"),
+        ("updated_at", "updatedAt"),
+        ("updated_on", "updatedAt"),
+        ("created_on", "createdAt"),
+        ("done_ratio", "percentageDone"),
+        ("assigned_to", "assignee"),
+        ("estimated_hours", "estimatedTime"),
+        ("spent_hours", "spentTime"),
+        ("cf_2", "customField2"),
+    ],
+)
+async def test_query_accepts_the_api_name_of_a_column(sent, stored):
+    client, _ = _client(stored=_query(f"{stored}-desc", (stored,)))
+    await client.create_query(_query(f"{sent}-desc", (sent,)))
+
+
+async def test_query_reports_another_custom_field():
+    client, _ = _client(stored=_query("customField3-desc"))
+    with pytest.raises(ValueNotStoredError, match="sortBy"):
+        await client.create_query(_query("cf_2-desc"))
