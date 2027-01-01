@@ -12,6 +12,7 @@ import json
 import pytest
 
 from src.client import OpenProjectClient
+from tests.integration.conftest import find_page
 
 pytestmark = pytest.mark.integration
 
@@ -86,7 +87,9 @@ async def test_time_entry_tools_show_targets_and_hours(
         {"work_package_id": fresh_wp, "hours": 1.5, "spent_on": today}
     )
     try:
-        listed = await list_time_entries(user_id=current_user_id)
+        heading = f"**Time Entry #{created['id']}**"
+        page = await find_page(list_time_entries, heading, user_id=current_user_id)
+        listed = page.split(heading, 1)[1].split("**Time Entry #", 1)[0]
         assert "Hours: 1.5" in listed
         assert f"Work Package: #{fresh_wp}: integration-test-scratch" in listed
         assert f"User: {name}" in listed

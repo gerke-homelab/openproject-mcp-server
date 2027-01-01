@@ -13,7 +13,7 @@ from src.tools.work_packages import (
     unassign_work_package,
     update_work_package,
 )
-from tests.integration.conftest import extract_elements
+from tests.integration.conftest import extract_elements, find_page
 
 pytestmark = pytest.mark.integration
 
@@ -511,8 +511,9 @@ async def test_read_tools_name_authors_and_unset_fields(
     assert f"By: {name}" in await list_work_package_activities(fresh_wp)
     assert f"**Author**: {name}" in await get_activity(comment["id"])
 
-    listed = await list_work_packages(project_id=project_id, page_size=100)
-    entry = listed.split(f"#{fresh_wp}: ", 1)[1].split("###", 1)[0]
+    heading = f" #{fresh_wp}: "
+    page = await find_page(list_work_packages, heading, project_id=project_id)
+    entry = page.split(heading, 1)[1].split("###", 1)[0]
     assert "Assignee: Unassigned" in entry
 
 

@@ -11,6 +11,9 @@ The .env file is gitignored. See docs/integration-test-setup.md for details.
 import json
 import os
 import pathlib
+import re
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 import pytest
 import pytest_asyncio
@@ -191,3 +194,18 @@ def extract_elements(result: dict) -> list:
 
 def project_filter(project_id: int) -> str:
     return json.dumps([{"project": {"operator": "=", "values": [str(project_id)]}}])
+
+
+async def find_page(
+    tool: Callable[..., Awaitable[str]], needle: str, **args: Any
+) -> str:
+    """Follow the next-page hints of a list tool to the page that holds ``needle``."""
+    following: dict[str, int] = {"page_size": 100}
+    while True:
+        page = await tool(**args, **following)
+        if needle in page:
+            return page
+        hint = re.search(r"Use `(.+)` to see next page", page)
+        assert hint, f"{needle!r} is on no page; the last page is: {page[-300:]}"
+        pairs = (pair.split("=") for pair in hint[1].split(", "))
+        following = {name: int(value) for name, value in pairs}
