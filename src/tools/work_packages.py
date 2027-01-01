@@ -2,9 +2,9 @@
 
 import asyncio
 import json
-from typing import Any
+from typing import Any, ClassVar
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
@@ -55,25 +55,67 @@ class CreateWorkPackageInput(BaseModel):
     )
 
 
+def _omit_null_defaults(schema: dict[str, Any]) -> None:
+    """Drop `default: null` from a schema in which null is not a no-op."""
+    for prop in schema["properties"].values():
+        if prop.get("default", ...) is None:
+            del prop["default"]
+
+
 class UpdateWorkPackageInput(BaseModel):
-    """Input model for updating work packages with validation."""
+    """Input model for updating work packages with validation.
+
+    An omitted field keeps its value. An explicit null clears the field.
+    """
+
+    model_config = ConfigDict(json_schema_extra=_omit_null_defaults)
+
+    _NOT_CLEARABLE: ClassVar[tuple[str, ...]] = (
+        "subject",
+        "type_id",
+        "status_id",
+        "priority_id",
+        "custom_fields",
+    )
 
     work_package_id: int = Field(..., description="Work package ID to update", gt=0)
     subject: str | None = Field(
         None, description="New subject/title", min_length=1, max_length=255
     )
-    description: str | None = Field(None, description="New description")
+    description: str | None = Field(None, description="New description; null clears it")
     type_id: int | None = Field(None, description="New type ID", gt=0)
     status_id: int | None = Field(None, description="New status ID", gt=0)
     priority_id: int | None = Field(None, description="New priority ID", gt=0)
-    assignee_id: int | None = Field(None, description="New assignee user ID", gt=0)
-    start_date: str | None = Field(None, description="New start date (YYYY-MM-DD)")
-    due_date: str | None = Field(None, description="New due date (YYYY-MM-DD)")
+    assignee_id: int | None = Field(
+        None, description="New assignee user ID; null unassigns", gt=0
+    )
+    start_date: str | None = Field(
+        None,
+        description=(
+            "New start date (YYYY-MM-DD); null clears it "
+            "(on a milestone, clear start_date and due_date together)"
+        ),
+    )
+    due_date: str | None = Field(
+        None,
+        description=(
+            "New due date (YYYY-MM-DD); null clears it "
+            "(on a milestone, clear start_date and due_date together)"
+        ),
+    )
     percentage_done: int | None = Field(
-        None, description="Progress percentage (0-100)", ge=0, le=100
+        None,
+        description=(
+            "Progress percentage (0-100); null clears it, and also clears the "
+            "remaining work if the work package has a work estimate"
+        ),
+        ge=0,
+        le=100,
     )
     version_id: int | None = Field(
-        None, description="Version/milestone ID to assign work package to", gt=0
+        None,
+        description="Version/milestone ID to assign work package to; null removes it",
+        gt=0,
     )
     custom_fields: dict[str, Any] | None = Field(
         None,
@@ -90,6 +132,20 @@ class UpdateWorkPackageInput(BaseModel):
             "bulk loads / migrations where the status is known-valid)."
         ),
     )
+
+    @model_validator(mode="after")
+    def _reject_null_for_required_fields(self) -> "UpdateWorkPackageInput":
+        nulls = [
+            name
+            for name in self._NOT_CLEARABLE
+            if name in self.model_fields_set and getattr(self, name) is None
+        ]
+        if nulls:
+            raise ValueError(
+                f"{', '.join(nulls)} cannot be null. Omit a field to keep its "
+                f"value; null clears a field, and these cannot be cleared."
+            )
+        return self
 
 
 @tracked_tool(
@@ -596,6 +652,9 @@ async def update_work_package(input: UpdateWorkPackageInput) -> str:
     This is one of the most important tools for your 12 users to update work items,
     including changing status, assignee, dates, and progress.
 
+    Omit a field to keep its value. Pass null to clear it: this works for
+    description, assignee_id, version_id, start_date, due_date and percentage_done.
+
     Args:
         input: Work package update data including work_package_id and fields to update
 
@@ -615,36 +674,18 @@ async def update_work_package(input: UpdateWorkPackageInput) -> str:
     try:
         client = get_client()
 
-        # Build data dict for API (only include provided fields)
-        data: dict[str, Any] = {}
-
-        if input.subject is not None:
-            data["subject"] = input.subject
-        if input.description is not None:
-            data["description"] = input.description
-        if input.type_id is not None:
-            data["type_id"] = input.type_id
-        if input.status_id is not None:
-            data["status_id"] = input.status_id
+        api_names = {"start_date": "startDate", "due_date": "dueDate"}
+        provided = input.model_dump(
+            exclude_unset=True,
+            exclude={"work_package_id", "validate_status_transition"},
+        )
+        data: dict[str, Any] = {
+            api_names.get(name, name): value
+            for name, value in provided.items()
+            if not (name == "custom_fields" and not value)
+        }
+        if "status_id" in data:
             data["validate_status_transition"] = input.validate_status_transition
-        if input.priority_id is not None:
-            data["priority_id"] = input.priority_id
-        if input.assignee_id is not None:
-            data["assignee_id"] = input.assignee_id
-        if input.percentage_done is not None:
-            data["percentage_done"] = input.percentage_done
-        if input.version_id is not None:
-            data["version_id"] = input.version_id
-
-        # Add date fields (use camelCase for API)
-        if input.start_date is not None:
-            data["startDate"] = input.start_date
-        if input.due_date is not None:
-            data["dueDate"] = input.due_date
-
-        # Custom fields (keyed by API name, e.g. customField12) pass through as-is.
-        if input.custom_fields:
-            data["custom_fields"] = input.custom_fields
 
         if not data:
             return format_error("No fields provided to update")
@@ -674,7 +715,7 @@ async def update_work_package(input: UpdateWorkPackageInput) -> str:
             text += f"**Start Date**: {result['startDate']}\n"
         if result.get("dueDate"):
             text += f"**Due Date**: {result['dueDate']}\n"
-        if "percentageDone" in result:
+        if result.get("percentageDone") is not None:
             text += f"**Progress**: {result['percentageDone']}%\n"
 
         return text
@@ -891,8 +932,6 @@ async def unassign_work_package(work_package_id: int) -> str:
     try:
         client = get_client()
 
-        # Update work package with null assignee (unassign)
-        # Note: We need to use the API directly since setting to None might not work
         result = await client.update_work_package(
             work_package_id, {"assignee_id": None}
         )

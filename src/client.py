@@ -119,6 +119,41 @@ def _merge_custom_fields(
         payload[cf_name] = cf_value
 
 
+def _link_to(collection: str, resource_id: int | None) -> dict[str, str | None]:
+    """Build a HAL link to a resource; an ID of None builds the link that clears it."""
+    if resource_id is None:
+        return {"href": None}
+    return {"href": f"/api/v3/{collection}/{resource_id}"}
+
+
+def _verify_cleared(response: dict, payload: dict) -> None:
+    """Raise if OpenProject kept a value for a field that the payload set to null.
+
+    OpenProject answers 200 and ignores the null when it derives the field, so
+    each null in the PATCH payload is compared with the response.
+    """
+    kept = {
+        name: response[name]
+        for name, sent in payload.items()
+        if sent in (None, {"raw": None})
+        and response.get(name) is not None
+        and not (isinstance(response[name], dict) and not response[name].get("raw"))
+    }
+    response_links = response.get("_links", {})
+    for name, sent in payload.get("_links", {}).items():
+        link = response_links.get(name) or {}
+        if sent == {"href": None} and link.get("href"):
+            kept[name] = link.get("title") or link["href"]
+    if kept:
+        fields = ", ".join(f"{name} is still {value!r}" for name, value in kept.items())
+        raise ValueError(
+            f"OpenProject did not clear every field of work package "
+            f"#{response.get('id')}: {fields}. The other changes were saved. "
+            f"OpenProject probably derives the value, for example the dates of "
+            f"an automatically scheduled parent or successor."
+        )
+
+
 def _verify_custom_fields(
     response: dict,
     custom_fields: dict | None,
@@ -513,15 +548,11 @@ class OpenProjectClient:
         if "assignee_id" in data:
             if "_links" not in payload:
                 payload["_links"] = {}
-            payload["_links"]["assignee"] = {
-                "href": f"/api/v3/users/{data['assignee_id']}"
-            }
+            payload["_links"]["assignee"] = _link_to("users", data["assignee_id"])
         if "version_id" in data:
             if "_links" not in payload:
                 payload["_links"] = {}
-            payload["_links"]["version"] = {
-                "href": f"/api/v3/versions/{data['version_id']}"
-            }
+            payload["_links"]["version"] = _link_to("versions", data["version_id"])
 
         # Add date fields (ISO 8601 format: YYYY-MM-DD)
         if "startDate" in data:
@@ -856,28 +887,17 @@ class OpenProjectClient:
         if "assignee_id" in data:
             if "_links" not in payload:
                 payload["_links"] = {}
-            payload["_links"]["assignee"] = {
-                "href": f"/api/v3/users/{data['assignee_id']}"
-            }
+            payload["_links"]["assignee"] = _link_to("users", data["assignee_id"])
         if "version_id" in data:
             if "_links" not in payload:
                 payload["_links"] = {}
-            payload["_links"]["version"] = {
-                "href": f"/api/v3/versions/{data['version_id']}"
-            }
+            payload["_links"]["version"] = _link_to("versions", data["version_id"])
         if "percentage_done" in data:
             payload["percentageDone"] = data["percentage_done"]
         if "parent_id" in data:
             if "_links" not in payload:
                 payload["_links"] = {}
-            if data["parent_id"] is None:
-                # Remove parent
-                payload["_links"]["parent"] = {"href": None}
-            else:
-                # Set parent
-                payload["_links"]["parent"] = {
-                    "href": f"/api/v3/work_packages/{data['parent_id']}"
-                }
+            payload["_links"]["parent"] = _link_to("work_packages", data["parent_id"])
 
         # Add date fields (ISO 8601 format: YYYY-MM-DD)
         if "startDate" in data:
@@ -920,6 +940,7 @@ class OpenProjectClient:
             "PATCH", f"/work_packages/{work_package_id}", payload
         )
         _verify_custom_fields(result, data.get("custom_fields"), "update")
+        _verify_cleared(result, payload)
         return result
 
     async def delete_work_package(self, work_package_id: int) -> bool:
