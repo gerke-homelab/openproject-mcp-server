@@ -1,13 +1,14 @@
 """User and role management tools."""
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
+from src.tools.tool_input import ToolInput
 from src.utils.formatting import format_error, format_success
 
 
-class CreateUserInput(BaseModel):
+class CreateUserInput(ToolInput):
     """Input for creating a new user."""
 
     login: str = Field(..., description="Unique login name")
@@ -25,7 +26,7 @@ class CreateUserInput(BaseModel):
     admin: bool = Field(False, description="Grant administrator privileges")
 
 
-class UpdateUserInput(BaseModel):
+class UpdateUserInput(ToolInput):
     """Input for updating an existing user."""
 
     user_id: int = Field(..., description="User ID to update", gt=0)
@@ -40,7 +41,7 @@ class UpdateUserInput(BaseModel):
     )
 
 
-class UpdateMyPreferencesInput(BaseModel):
+class UpdateMyPreferencesInput(ToolInput):
     """Input for updating the authenticated user's preferences."""
 
     time_zone: str | None = Field(

@@ -4,10 +4,11 @@ import asyncio
 import json
 from typing import Any, ClassVar
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
+from src.tools.tool_input import ToolInput
 from src.utils.formatting import (
     format_error,
     format_success,
@@ -18,7 +19,7 @@ from src.utils.formatting import (
 
 
 # Pydantic models for type-safe input validation
-class CreateWorkPackageInput(BaseModel):
+class CreateWorkPackageInput(ToolInput):
     """Input model for creating work packages with validation."""
 
     project_id: int = Field(
@@ -62,7 +63,7 @@ def _omit_null_defaults(schema: dict[str, Any]) -> None:
             del prop["default"]
 
 
-class UpdateWorkPackageInput(BaseModel):
+class UpdateWorkPackageInput(ToolInput):
     """Input model for updating work packages with validation.
 
     An omitted field keeps its value. An explicit null clears the field.

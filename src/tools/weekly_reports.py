@@ -3,10 +3,11 @@
 import json
 from datetime import datetime, timedelta
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
+from src.tools.tool_input import ToolInput
 from src.utils.formatting import format_error
 from src.utils.report_formatter import (
     format_report_data_json,
@@ -14,7 +15,7 @@ from src.utils.report_formatter import (
 )
 
 
-class GenerateWeeklyReportInput(BaseModel):
+class GenerateWeeklyReportInput(ToolInput):
     """Input model for generating weekly reports."""
 
     project_id: int = Field(..., description="Project ID to generate report for", gt=0)
@@ -25,7 +26,7 @@ class GenerateWeeklyReportInput(BaseModel):
     format: str = Field("markdown", description="Output format: 'markdown' or 'json'")
 
 
-class GetReportDataInput(BaseModel):
+class GetReportDataInput(ToolInput):
     """Input model for getting raw report data."""
 
     project_id: int = Field(..., description="Project ID", gt=0)

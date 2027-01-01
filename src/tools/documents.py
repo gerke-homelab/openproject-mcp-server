@@ -4,14 +4,15 @@ Note: Documents cannot be created via the v3 API (no POST /documents endpoint).
 Existing documents can be listed, retrieved, and their metadata updated.
 """
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
+from src.tools.tool_input import ToolInput
 from src.utils.formatting import format_error, format_success
 
 
-class UpdateDocumentInput(BaseModel):
+class UpdateDocumentInput(ToolInput):
     document_id: int = Field(..., description="Document ID to update", gt=0)
     title: str | None = Field(None, description="New document title")
     description: str | None = Field(None, description="New description (markdown)")

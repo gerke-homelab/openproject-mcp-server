@@ -3,10 +3,11 @@
 import json
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
+from src.tools.tool_input import ToolInput
 from src.utils.formatting import format_error, format_project_list, format_success
 
 
@@ -145,7 +146,7 @@ async def get_project(project_id: int) -> str:
         return format_error(f"Failed to get project: {e!s}")
 
 
-class CreateProjectInput(BaseModel):
+class CreateProjectInput(ToolInput):
     """Input model for creating projects."""
 
     name: str = Field(..., description="Project name", min_length=1, max_length=255)
@@ -163,7 +164,7 @@ class CreateProjectInput(BaseModel):
     )
 
 
-class AddSubprojectInput(BaseModel):
+class AddSubprojectInput(ToolInput):
     """Input model for adding subprojects."""
 
     parent_id: int = Field(..., description="Parent project ID", gt=0)
@@ -178,7 +179,7 @@ class AddSubprojectInput(BaseModel):
     public: bool | None = Field(None, description="Whether subproject is public")
 
 
-class UpdateProjectInput(BaseModel):
+class UpdateProjectInput(ToolInput):
     """Input model for updating projects."""
 
     project_id: int = Field(..., description="Project ID to update", gt=0)

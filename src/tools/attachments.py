@@ -2,16 +2,17 @@
 
 import base64
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
+from src.tools.tool_input import ToolInput
 from src.utils.formatting import format_error, format_success
 
 _VALID_CONTAINERS = {"work_packages", "wiki_pages", "projects"}
 
 
-class UploadAttachmentInput(BaseModel):
+class UploadAttachmentInput(ToolInput):
     container_type: str = Field(
         ...,
         description="Resource type: 'work_packages', 'wiki_pages', or 'projects'",

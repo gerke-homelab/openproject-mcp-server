@@ -2,14 +2,15 @@
 
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
+from src.tools.tool_input import ToolInput
 from src.utils.formatting import format_error, format_success
 
 
-class CreateTimeEntryInput(BaseModel):
+class CreateTimeEntryInput(ToolInput):
     """Input model for creating time entries."""
 
     work_package_id: int = Field(..., description="Work package ID", gt=0)
@@ -23,7 +24,7 @@ class CreateTimeEntryInput(BaseModel):
     comment: str | None = Field(None, description="Optional comment")
 
 
-class UpdateTimeEntryInput(BaseModel):
+class UpdateTimeEntryInput(ToolInput):
     """Input model for updating time entries."""
 
     time_entry_id: int = Field(..., description="Time entry ID to update", gt=0)

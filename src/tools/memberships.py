@@ -2,14 +2,15 @@
 
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
+from src.tools.tool_input import ToolInput
 from src.utils.formatting import format_error, format_success
 
 
-class CreateMembershipInput(BaseModel):
+class CreateMembershipInput(ToolInput):
     """Input model for creating memberships."""
 
     project_id: int = Field(..., description="Project ID", gt=0)
@@ -28,7 +29,7 @@ class CreateMembershipInput(BaseModel):
     )
 
 
-class UpdateMembershipInput(BaseModel):
+class UpdateMembershipInput(ToolInput):
     """Input model for updating memberships."""
 
     membership_id: int = Field(..., description="Membership ID to update", gt=0)

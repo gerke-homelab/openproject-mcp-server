@@ -1,13 +1,14 @@
 """Version/milestone management tools."""
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
+from src.tools.tool_input import ToolInput
 from src.utils.formatting import format_error, format_success
 
 
-class UpdateVersionInput(BaseModel):
+class UpdateVersionInput(ToolInput):
     """Input model for updating a version."""
 
     version_id: int = Field(..., description="Version ID to update", gt=0)
@@ -18,7 +19,7 @@ class UpdateVersionInput(BaseModel):
     status: str | None = Field(None, description="Status: open, locked, or closed")
 
 
-class CreateVersionInput(BaseModel):
+class CreateVersionInput(ToolInput):
     """Input model for creating versions."""
 
     project_id: int = Field(..., description="Project ID", gt=0)
