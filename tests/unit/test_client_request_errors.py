@@ -125,7 +125,7 @@ async def test_network_failure_is_raised_without_the_api_key(
     with pytest.raises(Exception, match=label) as error:
         await send(client)
 
-    assert "https://op.test" in str(error.value)
+    assert str(failure) in str(error.value)
     assert API_KEY not in str(error.value)
     assert client._encode_api_key() not in str(error.value)
 
