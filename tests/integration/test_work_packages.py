@@ -352,3 +352,47 @@ async def test_long_text_custom_field_bare_string(
         assert cf.get("raw") == "set on empty field via bare string", cf
     finally:
         await client.delete_work_package(blank_id)
+
+
+async def _closed_status_id(client: OpenProjectClient, wp_id: int) -> int:
+    closed = {
+        s["id"] for s in extract_elements(await client.get_statuses()) if s["isClosed"]
+    }
+    allowed = await client.get_allowed_status_transitions(wp_id)
+    reachable = [s["id"] for s in allowed if s["id"] in closed]
+    if not reachable:
+        pytest.skip("The workflow has no direct transition to a closed status")
+    return int(reachable[0])
+
+
+async def test_close_with_default_precheck(
+    client: OpenProjectClient, fresh_wp: int
+) -> None:
+    closed_id = await _closed_status_id(client, fresh_wp)
+    updated = await client.update_work_package(fresh_wp, {"status_id": closed_id})
+    assert updated["_links"]["status"]["href"].endswith(f"/{closed_id}")
+
+
+async def test_close_while_blocked_names_the_blocker(
+    client: OpenProjectClient, project_id: int, wp_type_id: int, fresh_wp: int
+) -> None:
+    closed_id = await _closed_status_id(client, fresh_wp)
+    blocker = await client.create_work_package(
+        {
+            "project": project_id,
+            "subject": "integration-test-blocker",
+            "type": wp_type_id,
+        }
+    )
+    try:
+        await client.create_work_package_relation(
+            {"from_id": blocker["id"], "to_id": fresh_wp, "type": "blocks"}
+        )
+        with pytest.raises(Exception, match=f"blocked by .*#{blocker['id']}"):
+            await client.update_work_package(fresh_wp, {"status_id": closed_id})
+
+        await client.update_work_package(blocker["id"], {"status_id": closed_id})
+        updated = await client.update_work_package(fresh_wp, {"status_id": closed_id})
+        assert updated["_links"]["status"]["href"].endswith(f"/{closed_id}")
+    finally:
+        await client.delete_work_package(blocker["id"])

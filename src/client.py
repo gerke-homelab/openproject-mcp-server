@@ -728,6 +728,62 @@ class OpenProjectClient:
             if v.get("id") is not None
         ]
 
+    async def _describe_refused_transition(
+        self,
+        work_package_id: int,
+        target_status_id: int,
+        allowed: list[dict[str, Any]],
+    ) -> str:
+        """Explain why OpenProject does not offer a status for a work package.
+
+        OpenProject withholds every closed status from a work package while an
+        open one blocks it, and its form does not say so. Name the blockers in
+        that case; otherwise report the workflow's allowed transitions.
+        """
+        options = ", ".join(f"{s['name']} (id {s['id']})" for s in allowed)
+        refusal = (
+            f"Status transition to id {target_status_id} is not allowed "
+            f"from the current status by the workflow. "
+            f"Allowed transitions: {options or 'none'}."
+        )
+        try:
+            statuses = (await self.get_statuses())["_embedded"]["elements"]
+            target: dict[str, Any] = next(
+                (s for s in statuses if s["id"] == target_status_id), {}
+            )
+            if not target.get("isClosed"):
+                return refusal
+            result = await self.get_work_packages(
+                filters=json.dumps(
+                    [
+                        {"blocks": {"operator": "=", "values": [str(work_package_id)]}},
+                        {"status": {"operator": "o", "values": []}},
+                    ]
+                )
+            )
+        except Exception as e:
+            logger.warning(
+                "could not look up blockers of WP %s: %s", work_package_id, e
+            )
+            return refusal
+
+        blockers = result["_embedded"]["elements"]
+        if not blockers:
+            return (
+                f"{refusal} OpenProject also withholds closed statuses while an open "
+                f"work package that you cannot see blocks this one."
+            )
+        names = ", ".join(f"#{wp['id']} ({wp.get('subject')})" for wp in blockers)
+        unlisted = result.get("total", len(blockers)) - len(blockers)
+        if unlisted > 0:
+            names += f" and {unlisted} more"
+        return (
+            f"Work package #{work_package_id} cannot move to {target['name']} "
+            f"(id {target_status_id}): it is blocked by open work package(s) {names}. "
+            f"Close each blocker or remove its 'blocks' relation first. To close it "
+            f"regardless, set validate_status_transition=false."
+        )
+
     async def update_work_package(self, work_package_id: int, data: dict) -> dict:
         """
         Update an existing work package.
@@ -767,11 +823,10 @@ class OpenProjectClient:
                 )
                 allowed_ids = {s["id"] for s in allowed}
                 if target_status_id not in allowed_ids:
-                    options = ", ".join(f"{s['name']} (id {s['id']})" for s in allowed)
                     raise Exception(
-                        f"Status transition to id {target_status_id} is not allowed "
-                        f"from the current status by the workflow. "
-                        f"Allowed transitions: {options or 'none'}."
+                        await self._describe_refused_transition(
+                            work_package_id, target_status_id, allowed
+                        )
                     )
 
         # Prepare payload with lock version

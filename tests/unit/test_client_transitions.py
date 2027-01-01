@@ -6,6 +6,8 @@ status + lockVersion), the /form allowedValues, and the final PATCH. Run:
 """
 
 import asyncio
+import json
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -81,3 +83,93 @@ def test_validate_flag_false_skips_check():
     )
     assert not any(call[1].endswith("/form") for call in calls)
     assert calls[-1][0] == "PATCH"
+
+
+def _blocked_client(blockers, total=None):
+    """Client for WP 1, whose form omits the closed status 12, as OpenProject
+    does while an open work package blocks it."""
+    c, calls = _client(current_status_id=7, allowed_status_ids=[7])
+    inner = c._request
+
+    async def fake_request(method, endpoint, data=None):
+        if endpoint == "/statuses":
+            calls.append((method, endpoint, data))
+            return {
+                "_embedded": {
+                    "elements": [
+                        {"id": 9, "name": "In testing", "isClosed": False},
+                        {"id": 12, "name": "Closed", "isClosed": True},
+                    ]
+                }
+            }
+        if endpoint.startswith("/work_packages?"):
+            calls.append((method, endpoint, data))
+            if isinstance(blockers, Exception):
+                raise blockers
+            return {
+                "total": len(blockers) if total is None else total,
+                "_embedded": {
+                    "elements": [{"id": i, "subject": f"WP {i}"} for i in blockers]
+                },
+            }
+        return await inner(method, endpoint, data)
+
+    c._request = fake_request  # type: ignore[assignment]
+    return c, calls
+
+
+def _blocker_queries(calls):
+    return [
+        json.loads(parse_qs(urlsplit(endpoint).query)["filters"][0])
+        for _, endpoint, _ in calls
+        if endpoint.startswith("/work_packages?")
+    ]
+
+
+def _refusal(client, status_id=12):
+    with pytest.raises(Exception) as exc:
+        asyncio.run(client.update_work_package(1, {"status_id": status_id}))
+    return str(exc.value)
+
+
+def test_close_while_blocked_names_the_open_blockers():
+    c, calls = _blocked_client(blockers=[5, 6])
+    msg = _refusal(c)
+    assert "blocked by" in msg
+    assert "#5 (WP 5)" in msg and "#6 (WP 6)" in msg
+    assert "Closed" in msg
+    assert "validate_status_transition" in msg
+    assert "by the workflow" not in msg
+    assert _blocker_queries(calls) == [
+        [
+            {"blocks": {"operator": "=", "values": ["1"]}},
+            {"status": {"operator": "o", "values": []}},
+        ]
+    ]
+    assert not any(call[0] == "PATCH" for call in calls)
+
+
+def test_blockers_beyond_the_first_page_are_counted():
+    c, _ = _blocked_client(blockers=[5, 6], total=30)
+    assert "and 28 more" in _refusal(c)
+
+
+def test_close_without_a_visible_blocker_mentions_a_hidden_one():
+    c, _ = _blocked_client(blockers=[])
+    msg = _refusal(c)
+    assert "by the workflow" in msg
+    assert "cannot see" in msg
+
+
+def test_open_target_status_is_not_attributed_to_blockers():
+    c, calls = _blocked_client(blockers=[5])
+    msg = _refusal(c, status_id=9)
+    assert "block" not in msg
+    assert _blocker_queries(calls) == []
+
+
+def test_failed_blocker_lookup_still_reports_the_refusal():
+    c, _ = _blocked_client(blockers=Exception("boom"))
+    msg = _refusal(c)
+    assert "not allowed" in msg
+    assert "boom" not in msg
