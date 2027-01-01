@@ -4,6 +4,7 @@ OpenProject API Client
 A comprehensive async client for OpenProject API v3 with proxy support.
 """
 
+import asyncio
 import base64
 import json
 import logging
@@ -13,6 +14,7 @@ import re
 import ssl
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
@@ -115,8 +117,17 @@ class UnconfirmedWriteError(Exception):
 
 @dataclass
 class _Delivery:
-    """What the HTTP layer saw of one request."""
+    """What the HTTP layer saw of one request, and the time limit of its connection.
 
+    ``connect_timer`` runs only while a connection is made: aiohttp's own limit also
+    counts the wait for a free place in the connection pool.
+    """
+
+    connect_seconds: float
+    connect_timer: asyncio.Timeout = dataclass_field(
+        default_factory=lambda: asyncio.timeout(None)
+    )
+    is_connecting: bool = False
     is_sent: bool = False
     status: int | None = None
     redirected_to: str = ""
@@ -124,6 +135,16 @@ class _Delivery:
     @property
     def reached_server(self) -> bool:
         return self.is_sent or self.status is not None
+
+    def start_connection(self) -> None:
+        self.is_connecting = True
+        now = asyncio.get_running_loop().time()
+        self.connect_timer.reschedule(now + self.connect_seconds)
+
+    def end_connection(self) -> None:
+        if not self.connect_timer.expired():
+            self.is_connecting = False
+            self.connect_timer.reschedule(None)
 
 
 def _redirect_target(url: str, location: str) -> str:
@@ -146,7 +167,13 @@ def _origin(url: str) -> str:
 
 
 def _delivery_trace() -> aiohttp.TraceConfig:
-    """Record the send and the followed redirect in the request's ``_Delivery``."""
+    """Record the steps of a request in its ``_Delivery``."""
+
+    async def start_connection(session: Any, context: Any, params: Any) -> None:
+        context.trace_request_ctx.start_connection()
+
+    async def end_connection(session: Any, context: Any, params: Any) -> None:
+        context.trace_request_ctx.end_connection()
 
     async def note_send(session: Any, context: Any, params: Any) -> None:
         context.trace_request_ctx.is_sent = True
@@ -157,6 +184,8 @@ def _delivery_trace() -> aiohttp.TraceConfig:
         )
 
     trace = aiohttp.TraceConfig()
+    trace.on_connection_create_start.append(start_connection)
+    trace.on_connection_create_end.append(end_connection)
     trace.on_request_headers_sent.append(note_send)
     trace.on_request_redirect.append(note_redirect)
     return trace
@@ -480,6 +509,7 @@ class OpenProjectClient:
     # Base for exponential backoff (seconds): 1, 2, 4, ... per attempt.
     _BACKOFF_BASE: ClassVar[float] = 1.0
     _MAX_RETRY_AFTER: ClassVar[float] = 30.0
+    _CONNECT_TIMEOUT: ClassVar[float] = 5.0
     _TIMEOUT_SECONDS: ClassVar[float] = 30.0
     _UPLOAD_TIMEOUT: ClassVar[float] = 60.0
     _MAX_CONNECTIONS: ClassVar[int] = 5
@@ -652,6 +682,8 @@ class OpenProjectClient:
         an endpoint that moved, before it does anything.
 
         In a tool call, all attempts and waits together end at its time limit.
+        The connection (DNS, TCP and TLS) has a shorter limit, because its time
+        does not depend on the work that OpenProject does.
 
         Args:
             method: HTTP method
@@ -688,7 +720,7 @@ class OpenProjectClient:
                             f"No time was left to send {method} {safe_url}."
                             f"{unchanged}\n\n{limit}"
                         )
-                delivery = _Delivery()
+                delivery = _Delivery(min(seconds, self._CONNECT_TIMEOUT))
                 headers = None
                 body = None
                 request_params: dict[str, Any] = {
@@ -702,7 +734,10 @@ class OpenProjectClient:
                 if self.proxy:
                     request_params["proxy"] = self.proxy
                 try:
-                    async with session.request(**request_params) as response:
+                    async with (
+                        delivery.connect_timer,
+                        session.request(**request_params) as response,
+                    ):
                         delivery.status = response.status
                         headers = response.headers
                         if method != "GET" and 300 <= response.status < 400:
@@ -725,7 +760,14 @@ class OpenProjectClient:
                     label = (
                         "Timeout" if isinstance(e, TimeoutError) else "Network error"
                     )
-                    cause = str(e) or f"no complete answer in {seconds:.0f} s"
+                    if delivery.is_connecting and isinstance(e, TimeoutError):
+                        cause = (
+                            f"no connection (DNS, TCP and TLS) in "
+                            f"{delivery.connect_seconds:.0f} s. Check the "
+                            f"network, the VPN or proxy, and OPENPROJECT_URL"
+                        )
+                    else:
+                        cause = str(e) or f"no complete answer in {seconds:.0f} s"
                     failure = f"{label} accessing {safe_url}: {self._without_credentials(cause)}"
                 else:
                     if response.status < 400:

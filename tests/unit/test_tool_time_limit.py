@@ -18,6 +18,7 @@ from fastmcp import Client, FastMCP
 from src.client import OpenProjectClient, UnconfirmedWriteError
 from src.server import ToolTimeLimit, mcp
 from src.time_limit import time_limit
+from src.utils.sessions import shared_sessions
 
 LIMIT = 0.6
 HANG = "hang"
@@ -25,7 +26,8 @@ HANG = "hang"
 
 @asynccontextmanager
 async def openproject(answer):
-    """Serve ``answer(method, path)``: a body, a (status, headers) pair or HANG."""
+    """Serve ``answer(method, path)``: a body, a (status, headers) pair,
+    HANG, or the seconds until a normal answer."""
     requests = []
     writers = []
 
@@ -44,6 +46,8 @@ async def openproject(answer):
                 if result == HANG:
                     await reader.read()
                     return
+                if isinstance(result, float):
+                    await asyncio.sleep(result)
                 status, headers = result if isinstance(result, tuple) else (200, "")
                 body = json.dumps(result if isinstance(result, dict) else {"a": 1})
                 writer.write(
@@ -161,6 +165,40 @@ async def test_work_package_is_returned_when_only_its_activities_hang():
                     "get_work_package", {"work_package_id": 7}
                 )
     assert "kept" in result.content[0].text
+
+
+async def test_connection_that_hangs_ends_before_the_read_timeout(monkeypatch):
+    monkeypatch.setattr(OpenProjectClient, "_CONNECT_TIMEOUT", 0.1)
+    connections = []
+
+    async def accept_and_hang(reader, writer):
+        connections.append(writer)
+
+    server = await asyncio.start_server(accept_and_hang, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    client = OpenProjectClient(base_url=f"https://127.0.0.1:{port}", api_key="k")
+    start = time.monotonic()
+    with pytest.raises(
+        Exception, match=r"no connection[\s\S]*OPENPROJECT_URL[\s\S]*Nothing was"
+    ):
+        await client._request("POST", "/items")
+    assert time.monotonic() - start < 3
+    assert len(connections) == OpenProjectClient._MAX_RETRIES
+    server.close()
+    for writer in connections:
+        writer.transport.abort()
+
+
+async def test_wait_for_a_place_in_the_pool_is_no_connection_time(monkeypatch):
+    monkeypatch.setattr(OpenProjectClient, "_CONNECT_TIMEOUT", 1)
+    monkeypatch.setattr(OpenProjectClient, "_MAX_RETRIES", 1)
+    answer_time = 1.5
+    async with openproject(lambda method, path: answer_time) as (client, requests):
+        async with shared_sessions():
+            count = OpenProjectClient._MAX_CONNECTIONS + 1
+            reads = [client._request("GET", f"/items/{n}") for n in range(count)]
+            assert await asyncio.gather(*reads) == [{"a": 1}] * count
+    assert len(requests) == count
 
 
 def _limit_of_new_server(value):
