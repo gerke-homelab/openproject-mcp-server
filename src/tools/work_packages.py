@@ -1,4 +1,4 @@
-"""Work package management tools - Priority CRITICAL tools for 12 users."""
+"""Work package management tools."""
 
 import asyncio
 import json
@@ -22,6 +22,7 @@ from src.utils.formatting import (
     validate_pagination,
 )
 from src.utils.hal import activity_author, resolve_user_names
+from src.utils.id_filters import IdList, id_filter
 
 
 # Pydantic models for type-safe input validation
@@ -40,12 +41,8 @@ class CreateWorkPackageInput(ToolInput):
     description: str | None = Field(
         None, description="Detailed description in raw format"
     )
-    start_date: str | None = Field(
-        None, description="Start date in ISO format (YYYY-MM-DD)"
-    )
-    due_date: str | None = Field(
-        None, description="Due date in ISO format (YYYY-MM-DD)"
-    )
+    start_date: str | None = Field(None, description="Start date (YYYY-MM-DD)")
+    due_date: str | None = Field(None, description="Due date (YYYY-MM-DD)")
     assignee_id: int | None = Field(None, description="Assignee user ID", gt=0)
     status_id: int | None = Field(None, description="Status ID", gt=0)
     priority_id: int | None = Field(None, description="Priority ID", gt=0)
@@ -138,81 +135,61 @@ class UpdateWorkPackageInput(ClearableInput):
     tags={"read", "work-packages", "work-packages-read", "list_work_packages"}
 )
 async def list_work_packages(
-    # Existing parameters (backward compatible)
     project_id: int | None = None,
     assignee_id: int | None = None,
     active_only: bool = True,
     offset: int = 0,
     page_size: int = 20,
-    # NEW: Multi-value filters (comma-separated IDs)
-    priority_ids: str | None = None,
-    type_ids: str | None = None,
-    status_ids: str | None = None,
-    version_ids: str | None = None,
-    # NEW: Date filters
-    due_before: str | None = None,  # YYYY-MM-DD
-    due_after: str | None = None,  # YYYY-MM-DD
-    created_after: str | None = None,  # YYYY-MM-DD
-    updated_after: str | None = None,  # YYYY-MM-DD
-    # NEW: Boolean filters
+    priority_ids: IdList = None,
+    type_ids: IdList = None,
+    status_ids: IdList = None,
+    version_ids: IdList = None,
+    due_before: str | None = None,
+    due_after: str | None = None,
+    created_after: str | None = None,
+    updated_after: str | None = None,
     unassigned_only: bool = False,
     overdue_only: bool = False,
-    # NEW: Percentage filters
     percentage_done_min: int | None = None,
     percentage_done_max: int | None = None,
-    # NEW: Additional filters
     author_id: int | None = None,
     parent_id: int | None = None,
     no_parent_only: bool = False,
 ) -> str:
-    """List work packages (tasks) with advanced filtering - CRITICAL tool for flexible task search.
-
-    This is the most powerful search tool with 20+ filter parameters for finding exactly
-    the tasks you need. Supports multiple filters combined with AND logic.
+    """List work packages (tasks). All filters combine with AND.
 
     Args:
-        # Basic filters
-        project_id: Optional project ID to filter by
-        assignee_id: Optional user ID to filter by assignee (ignored if unassigned_only=True)
+        project_id: Project ID to filter by
+        assignee_id: Assignee user ID (ignored if unassigned_only=True)
         active_only: If True, only show open work packages (default: True)
-        offset: Starting index for pagination (default: 0)
+        offset: Row to start from, a multiple of page_size (e.g. 0, 20, 40)
         page_size: Number of results per page (default: 20, max: 100)
-
-        # Multi-value filters (comma-separated IDs)
-        priority_ids: Comma-separated priority IDs (e.g., "3,4" for high+urgent)
-        type_ids: Comma-separated type IDs (e.g., "1,2" for bugs+features)
-        status_ids: Comma-separated status IDs (overrides active_only if provided)
-        version_ids: Comma-separated version/sprint IDs
-
-        # Date filters
-        due_before: Due date before this date (YYYY-MM-DD format)
-        due_after: Due date after this date (YYYY-MM-DD format)
-        created_after: Created after this date (YYYY-MM-DD format)
-        updated_after: Updated after this date (YYYY-MM-DD format)
-
-        # Boolean filters
+        priority_ids: Priority IDs: [1, 2] or "1,2"
+        type_ids: Type IDs: [1, 2] or "1,2"
+        status_ids: Status IDs: [1, 2] or "1,2" (overrides active_only)
+        version_ids: Version IDs: [1, 2] or "1,2"
+        due_before: Due on or before this date (YYYY-MM-DD)
+        due_after: Due on or after this date (YYYY-MM-DD)
+        created_after: Created on or after this UTC date (YYYY-MM-DD)
+        updated_after: Updated on or after this UTC date (YYYY-MM-DD)
         unassigned_only: If True, only show tasks without assignee
-        overdue_only: If True, only show tasks past their due date
-
-        # Percentage filters
+        overdue_only: If True, only show tasks due before today (ignores
+            due_before and due_after)
         percentage_done_min: Minimum completion percentage (0-100)
         percentage_done_max: Maximum completion percentage (0-100)
-
-        # Additional filters
-        author_id: Filter by task creator/author
-        parent_id: Filter by parent work package ID (child tasks)
-        no_parent_only: If True, only show top-level tasks (no parent)
+        author_id: User ID of the author
+        parent_id: Parent work package ID (direct children only)
+        no_parent_only: If True, only show top-level tasks (ignores parent_id)
 
     Returns:
         Formatted list of work packages matching all specified filters
 
     Examples:
-        Find high-priority bugs due this week:
+        Find tasks of two types due in one week:
         {
-            "priority_ids": "3",
-            "type_ids": "1",
-            "due_before": "2025-12-15",
-            "due_after": "2025-12-08"
+            "type_ids": [1, 2],
+            "due_after": "2025-12-08",
+            "due_before": "2025-12-15"
         }
 
         Find overdue unassigned tasks in project #5:
@@ -221,12 +198,6 @@ async def list_work_packages(
             "unassigned_only": true,
             "overdue_only": true
         }
-
-        Find nearly complete tasks (>80%):
-        {
-            "percentage_done_min": 80,
-            "active_only": true
-        }
     """
     try:
         from datetime import date
@@ -234,17 +205,12 @@ async def list_work_packages(
         client = get_client()
 
         # Build filters list
-        filters_list = []
+        filters_list: list[dict[str, Any]] = []
 
         # === STATUS FILTER ===
         # Priority: status_ids > overdue_only > active_only
-        if status_ids:
-            # Explicit status IDs provided
-            status_list = [s.strip() for s in status_ids.split(",") if s.strip()]
-            if status_list:
-                filters_list.append(
-                    {"status": {"operator": "=", "values": status_list}}
-                )
+        if status_filter := id_filter("status", "status_ids", status_ids):
+            filters_list.extend(status_filter)
         elif overdue_only:
             # Overdue mode: must be open
             filters_list.append({"status": {"operator": "o", "values": []}})
@@ -265,26 +231,13 @@ async def list_work_packages(
             )
 
         # === PRIORITY FILTER ===
-        if priority_ids:
-            priority_list = [p.strip() for p in priority_ids.split(",") if p.strip()]
-            if priority_list:
-                filters_list.append(
-                    {"priority": {"operator": "=", "values": priority_list}}
-                )
+        filters_list.extend(id_filter("priority", "priority_ids", priority_ids))
 
         # === TYPE FILTER ===
-        if type_ids:
-            type_list = [t.strip() for t in type_ids.split(",") if t.strip()]
-            if type_list:
-                filters_list.append({"type": {"operator": "=", "values": type_list}})
+        filters_list.extend(id_filter("type", "type_ids", type_ids))
 
         # === VERSION FILTER ===
-        if version_ids:
-            version_list = [v.strip() for v in version_ids.split(",") if v.strip()]
-            if version_list:
-                filters_list.append(
-                    {"version": {"operator": "=", "values": version_list}}
-                )
+        filters_list.extend(id_filter("version", "version_ids", version_ids))
 
         # === DATE FILTERS ===
         # Overdue filter (special case)
@@ -446,16 +399,13 @@ async def search_work_packages(
     offset: int = 0,
     page_size: int = 20,
 ) -> str:
-    """Search work packages by subject or ID - Fast search without pagination.
-
-    This tool provides quick search functionality using OpenProject's server-side filtering.
-    Use this when you need to find specific tasks by name or ID instead of listing all tasks.
+    """Search work packages by subject or ID.
 
     Args:
         query: Search text to match against work package subject or ID
         project_id: Optional project ID to limit search to a specific project
         active_only: If True, only search open work packages (default: True)
-        offset: Starting index for pagination (default: 0)
+        offset: Row to start from, a multiple of page_size (e.g. 0, 20, 40)
         page_size: Number of results per page (default: 20, max: 100)
 
     Returns:
@@ -480,7 +430,7 @@ async def search_work_packages(
             return format_error("Search query cannot be empty")
 
         # Build filters
-        filters_list = []
+        filters_list: list[dict[str, Any]] = []
 
         # Add subjectOrId filter for search
         filters_list.append(
@@ -531,9 +481,7 @@ async def search_work_packages(
     tags={"write", "work-packages", "work-packages-write", "create_work_package"}
 )
 async def create_work_package(input: CreateWorkPackageInput) -> str:
-    """Create a new work package (task) - CRITICAL tool for creating tasks.
-
-    This is one of the most important tools for your 12 users to create new work items.
+    """Create a new work package (task).
 
     Args:
         input: Work package data including project_id, subject, type_id, and optional fields
@@ -621,10 +569,9 @@ async def create_work_package(input: CreateWorkPackageInput) -> str:
     tags={"write", "work-packages", "work-packages-write", "update_work_package"}
 )
 async def update_work_package(input: UpdateWorkPackageInput) -> str:
-    """Update an existing work package (task) - CRITICAL tool for updating tasks.
+    """Update an existing work package (task).
 
-    This is one of the most important tools for your 12 users to update work items,
-    including changing status, assignee, dates, and progress.
+    Only the fields you provide are changed.
 
     Omit a field to keep its value. Pass null to clear it: this works for
     description, assignee_id, version_id, start_date, due_date and percentage_done.
@@ -935,10 +882,7 @@ async def unassign_work_package(work_package_id: int) -> str:
 async def add_work_package_comment(
     work_package_id: int, comment: str, internal: bool = False
 ) -> str:
-    """Add a comment/activity to a work package - CRITICAL for reporting and communication.
-
-    This allows users to add progress updates, notes, or communicate within a task.
-    Comments support markdown formatting and can be marked as internal (team-only).
+    """Add a comment/activity to a work package.
 
     Args:
         work_package_id: ID of the work package to comment on
@@ -1135,20 +1079,17 @@ async def get_work_package(work_package_id: int, all_comments: bool = False) -> 
 async def list_overdue_work_packages(
     project_id: int | None = None,
     assignee_id: int | None = None,
-    priority_ids: str | None = None,  # Comma-separated IDs like "3,4"
-    type_ids: str | None = None,  # Comma-separated IDs like "1,2"
+    priority_ids: IdList = None,
+    type_ids: IdList = None,
     page_size: int = 50,
 ) -> str:
-    """List all overdue work packages (tasks past their due date).
-
-    This tool helps identify tasks that are past their due date and need urgent attention.
-    Only searches through open (non-closed) work packages.
+    """List all open work packages that were due before today.
 
     Args:
         project_id: Optional project ID to filter by
         assignee_id: Optional user ID to filter by assignee
-        priority_ids: Optional comma-separated priority IDs (e.g., "3" for high, or "3,4" for high+urgent)
-        type_ids: Optional comma-separated type IDs (e.g., "1" for bugs, or "1,2" for bugs+features)
+        priority_ids: Priority IDs: [1, 2] or "1,2"
+        type_ids: Type IDs: [1, 2] or "1,2"
         page_size: Number of results to return (default: 50, max: 100)
 
     Returns:
@@ -1158,7 +1099,7 @@ async def list_overdue_work_packages(
         Find all high-priority overdue tasks assigned to user #5:
         {
             "assignee_id": 5,
-            "priority_ids": "3"
+            "priority_ids": [3]
         }
     """
     try:
@@ -1167,12 +1108,9 @@ async def list_overdue_work_packages(
         client = get_client()
 
         # Build filters list
-        filters_list = [
+        filters_list: list[dict[str, Any]] = [
             # Status must be open (not closed)
             {"status": {"operator": "o", "values": []}},
-            # Due date < today (overdue)
-            # Note: OpenProject API doesn't support "<d" operator with single value
-            # Workaround: Use "<>d" (between) with old start date and today
             {
                 "dueDate": {
                     "operator": "<>d",
@@ -1187,19 +1125,9 @@ async def list_overdue_work_packages(
                 {"assignee": {"operator": "=", "values": [str(assignee_id)]}}
             )
 
-        if priority_ids:
-            # Parse comma-separated IDs
-            priority_list = [p.strip() for p in priority_ids.split(",") if p.strip()]
-            if priority_list:
-                filters_list.append(
-                    {"priority": {"operator": "=", "values": priority_list}}
-                )
+        filters_list.extend(id_filter("priority", "priority_ids", priority_ids))
 
-        if type_ids:
-            # Parse comma-separated IDs
-            type_list = [t.strip() for t in type_ids.split(",") if t.strip()]
-            if type_list:
-                filters_list.append({"type": {"operator": "=", "values": type_list}})
+        filters_list.extend(id_filter("type", "type_ids", type_ids))
 
         filters = json.dumps(filters_list)
 
@@ -1252,20 +1180,17 @@ async def list_work_packages_due_soon(
     days: int = 7,
     project_id: int | None = None,
     assignee_id: int | None = None,
-    priority_ids: str | None = None,
+    priority_ids: IdList = None,
     page_size: int = 50,
 ) -> str:
-    """List work packages due within the next N days.
-
-    This helps identify upcoming deadlines and prioritize work accordingly.
-    Only searches through open (non-closed) work packages.
+    """List open work packages due from today through the next N days.
 
     Args:
-        days: Number of days to look ahead (default: 7)
+        days: Number of days to look ahead (default: 7, range: 1-365)
         project_id: Optional project ID to filter by
         assignee_id: Optional user ID to filter by assignee
-        priority_ids: Optional comma-separated priority IDs (e.g., "3,4")
-        page_size: Number of results to return (default: 50)
+        priority_ids: Priority IDs: [1, 2] or "1,2"
+        page_size: Number of results to return (default: 50, max: 100)
 
     Returns:
         Formatted list of work packages due soon, sorted by soonest first
@@ -1293,7 +1218,7 @@ async def list_work_packages_due_soon(
         target_date = today + timedelta(days=days)
 
         # Build filters
-        filters_list = [
+        filters_list: list[dict[str, Any]] = [
             # Status must be open
             {"status": {"operator": "o", "values": []}},
             # Due date between today and target_date
@@ -1311,12 +1236,7 @@ async def list_work_packages_due_soon(
                 {"assignee": {"operator": "=", "values": [str(assignee_id)]}}
             )
 
-        if priority_ids:
-            priority_list = [p.strip() for p in priority_ids.split(",") if p.strip()]
-            if priority_list:
-                filters_list.append(
-                    {"priority": {"operator": "=", "values": priority_list}}
-                )
+        filters_list.extend(id_filter("priority", "priority_ids", priority_ids))
 
         filters = json.dumps(filters_list)
 
@@ -1371,20 +1291,17 @@ async def list_work_packages_due_soon(
 )
 async def list_unassigned_work_packages(
     project_id: int | None = None,
-    priority_ids: str | None = None,
-    type_ids: str | None = None,
+    priority_ids: IdList = None,
+    type_ids: IdList = None,
     active_only: bool = True,
     page_size: int = 50,
 ) -> str:
     """List work packages that have no assignee.
 
-    This helps identify tasks that need to be assigned to team members.
-    Useful for sprint planning and workload distribution.
-
     Args:
         project_id: Optional project ID to filter by
-        priority_ids: Optional comma-separated priority IDs (e.g., "3,4" for high+urgent)
-        type_ids: Optional comma-separated type IDs (e.g., "1" for bugs only)
+        priority_ids: Priority IDs: [1, 2] or "1,2"
+        type_ids: Type IDs: [1, 2] or "1,2"
         active_only: If True, only show open work packages (default: True)
         page_size: Number of results to return (default: 50, max: 100)
 
@@ -1395,15 +1312,15 @@ async def list_unassigned_work_packages(
         Find all unassigned high-priority bugs in project #5:
         {
             "project_id": 5,
-            "priority_ids": "3",
-            "type_ids": "1"
+            "priority_ids": [3],
+            "type_ids": [1]
         }
     """
     try:
         client = get_client()
 
         # Build filters list
-        filters_list = [
+        filters_list: list[dict[str, Any]] = [
             # Assignee must be empty (unassigned)
             {"assignee": {"operator": "!*", "values": []}}
         ]
@@ -1415,17 +1332,9 @@ async def list_unassigned_work_packages(
             filters_list.append({"status": {"operator": "*", "values": []}})
 
         # Add optional filters
-        if priority_ids:
-            priority_list = [p.strip() for p in priority_ids.split(",") if p.strip()]
-            if priority_list:
-                filters_list.append(
-                    {"priority": {"operator": "=", "values": priority_list}}
-                )
+        filters_list.extend(id_filter("priority", "priority_ids", priority_ids))
 
-        if type_ids:
-            type_list = [t.strip() for t in type_ids.split(",") if t.strip()]
-            if type_list:
-                filters_list.append({"type": {"operator": "=", "values": type_list}})
+        filters_list.extend(id_filter("type", "type_ids", type_ids))
 
         filters = json.dumps(filters_list)
 
@@ -1470,19 +1379,17 @@ async def list_work_packages_created_recently(
     days: int = 7,
     project_id: int | None = None,
     assignee_id: int | None = None,
-    type_ids: str | None = None,
+    type_ids: IdList = None,
     active_only: bool = True,
     page_size: int = 50,
 ) -> str:
     """List work packages created in the last N days.
 
-    This helps identify new tasks and track task creation patterns.
-
     Args:
-        days: Number of days to look back (default: 7)
+        days: Number of days to look back (default: 7, range: 1-365)
         project_id: Optional project ID to filter by
         assignee_id: Optional user ID to filter by assignee
-        type_ids: Optional comma-separated type IDs (e.g., "1,2" for bugs+features)
+        type_ids: Type IDs: [1, 2] or "1,2"
         active_only: If True, only show open work packages (default: True)
         page_size: Number of results to return (default: 50, max: 100)
 
@@ -1493,7 +1400,7 @@ async def list_work_packages_created_recently(
         Show all bugs created in the last 3 days:
         {
             "days": 3,
-            "type_ids": "1"
+            "type_ids": [1]
         }
     """
     try:
@@ -1505,10 +1412,7 @@ async def list_work_packages_created_recently(
         if days > 365:
             return format_error("days cannot exceed 365")
 
-        # Calculate date range
-        # Note: Use <t operator for "ago" (created less than N days ago)
-        filters_list = [
-            # Created at < N days ago (i.e., within last N days)
+        filters_list: list[dict[str, Any]] = [
             {"createdAt": {"operator": "<t", "values": [str(days)]}}
         ]
 
@@ -1524,10 +1428,7 @@ async def list_work_packages_created_recently(
                 {"assignee": {"operator": "=", "values": [str(assignee_id)]}}
             )
 
-        if type_ids:
-            type_list = [t.strip() for t in type_ids.split(",") if t.strip()]
-            if type_list:
-                filters_list.append({"type": {"operator": "=", "values": type_list}})
+        filters_list.extend(id_filter("type", "type_ids", type_ids))
 
         filters = json.dumps(filters_list)
 
@@ -1572,20 +1473,19 @@ async def list_work_packages_created_recently(
 async def list_high_priority_work_packages(
     project_id: int | None = None,
     assignee_id: int | None = None,
-    type_ids: str | None = None,
+    type_ids: IdList = None,
     active_only: bool = True,
     page_size: int = 50,
 ) -> str:
-    """List work packages with high priority.
+    """List work packages that have priority ID 3.
 
-    This tool finds tasks marked as high priority or urgent. Note that you need to know
-    the priority ID for "High" in your OpenProject instance (typically 3 or 4).
-    Use list_priorities tool first if you don't know the priority IDs.
+    If "High" has another ID on this instance (see list_priorities), use
+    list_work_packages with priority_ids instead.
 
     Args:
         project_id: Optional project ID to filter by
         assignee_id: Optional user ID to filter by assignee
-        type_ids: Optional comma-separated type IDs (e.g., "1" for bugs only)
+        type_ids: Type IDs: [1, 2] or "1,2"
         active_only: If True, only show open work packages (default: True)
         page_size: Number of results to return (default: 50, max: 100)
 
@@ -1596,20 +1496,15 @@ async def list_high_priority_work_packages(
         Show all high-priority bugs in project #5:
         {
             "project_id": 5,
-            "type_ids": "1"
+            "type_ids": [1]
         }
-
-    Note:
-        This assumes priority ID 3 = "High". If your instance uses different IDs,
-        use list_priorities to find the correct ID, then use list_work_packages
-        with priority_ids parameter instead.
     """
     try:
         client = get_client()
 
         # Build filters - assume priority ID 3 is "High"
         # Users can override by using list_work_packages with specific priority_ids
-        filters_list = [
+        filters_list: list[dict[str, Any]] = [
             # Priority = 3 (typically "High" in OpenProject)
             {"priority": {"operator": "=", "values": ["3"]}}
         ]
@@ -1626,10 +1521,7 @@ async def list_high_priority_work_packages(
                 {"assignee": {"operator": "=", "values": [str(assignee_id)]}}
             )
 
-        if type_ids:
-            type_list = [t.strip() for t in type_ids.split(",") if t.strip()]
-            if type_list:
-                filters_list.append({"type": {"operator": "=", "values": type_list}})
+        filters_list.extend(id_filter("type", "type_ids", type_ids))
 
         filters = json.dumps(filters_list)
 
@@ -1707,7 +1599,7 @@ async def list_work_packages_nearly_complete(
             return format_error("min_percentage must be between 1 and 99")
 
         # Build filters
-        filters_list = [
+        filters_list: list[dict[str, Any]] = [
             # Percentage done >= min_percentage
             {"percentageDone": {"operator": ">=", "values": [str(min_percentage)]}}
         ]

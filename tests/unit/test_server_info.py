@@ -52,7 +52,8 @@ async def test_list_capabilities_is_one_line_per_tool():
     ]
     assert len(bullets) == 1
     # That single line carries the first docstring line and nothing after it.
-    assert "List work packages (tasks) with advanced filtering" in bullets[0]
+    first_line = all_tools()["list_work_packages"].doc.split("\n")[0]
+    assert bullets[0].endswith(f"— {first_line}")
 
 
 @pytest.mark.asyncio
