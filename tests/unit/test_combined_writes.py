@@ -382,6 +382,17 @@ async def test_dates_are_shown_without_a_remark_when_nothing_moved_them():
     assert "moved" not in text
 
 
+@pytest.mark.parametrize("relations", [[], [{"type": "blocks", "to_id": 12}]])
+async def test_create_answer_without_an_id_is_unknown_and_sends_no_relation(relations):
+    created = {key: value for key, value in WORK_PACKAGE.items() if key != "id"}
+    server = FakeServer(**{CREATE: created})
+    text = await server.run(create_work_package, _create(relations=relations))
+    assert "The result is unknown" in text
+    assert "before you repeat the call" in text
+    assert "Failed to" not in text
+    assert server.requests[-1][0] == CREATE
+
+
 async def test_precedes_says_that_the_other_dates_can_move_and_names_none():
     def relation(key, data):
         answer = FakeServer.relation(key, data)

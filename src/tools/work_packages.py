@@ -642,8 +642,6 @@ async def create_work_package(input: CreateWorkPackageInput) -> str:
         try:
             result = await client.create_work_package(data)
         except ValueNotStoredError as e:
-            if e.resource.get("id") is None:
-                raise
             not_stored = e
             result = e.resource
 

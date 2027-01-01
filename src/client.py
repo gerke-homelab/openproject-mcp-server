@@ -1186,7 +1186,10 @@ class OpenProjectClient:
             data: Work package data including project, subject, type, etc.
 
         Returns:
-            Dict: Created work package data
+            Dict: Created work package data, always with its ID
+
+        Raises:
+            UnconfirmedWriteError: If the answer to the create has no ID
         """
         # Prepare initial payload for form
         form_payload: dict[str, Any] = {"_links": {}}
@@ -1254,6 +1257,10 @@ class OpenProjectClient:
             )
 
         result = await self._request("POST", "/work_packages", payload)
+        if result.get("id") is None:
+            raise self._unconfirmed(
+                "POST", None, "The answer has no ID for the new work package."
+            )
         _verify_stored(result, payload, "Work package", "created", schema)
         return result
 
