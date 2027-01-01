@@ -1506,13 +1506,7 @@ class OpenProjectClient:
         Returns:
             Dict: Updated time entry data
         """
-        # First get current time entry to get lock version
-        current_te = await self._request("GET", f"/time_entries/{time_entry_id}")
-
-        # Prepare payload with lock version
-        payload = {"lockVersion": current_te.get("lockVersion", 0)}
-
-        # Add fields to update
+        payload: dict[str, Any] = {}
         if "hours" in data:
             payload["hours"] = f"PT{data['hours']}H"
         if "spent_on" in data:
@@ -1851,17 +1845,7 @@ class OpenProjectClient:
         Returns:
             Dict: Updated membership data
         """
-        # First get current membership to get lock version if needed
-        try:
-            current_membership = await self.get_membership(membership_id)
-            lock_version = current_membership.get("lockVersion", 0)
-        except Exception:
-            lock_version = 0
-
-        # Prepare payload with lock version
-        payload = {"lockVersion": lock_version}
-
-        # Add fields to update
+        payload: dict[str, Any] = {}
         if "role_ids" in data:
             if "_links" not in payload:
                 payload["_links"] = {}
@@ -2121,13 +2105,7 @@ class OpenProjectClient:
         Returns:
             Dict: Updated news entry data
         """
-        # First get current news to get lock version
-        current_news = await self.get_news_item(news_id)
-
-        # Prepare payload with lock version
-        payload = {"lockVersion": current_news.get("lockVersion", 0)}
-
-        # Add fields to update
+        payload: dict[str, Any] = {}
         if "title" in data:
             payload["title"] = data["title"]
         if "summary" in data:
@@ -2391,10 +2369,8 @@ class OpenProjectClient:
         return await self._request("GET", f"/versions/{version_id}")
 
     async def update_version(self, version_id: int, data: dict) -> dict:
-        """Update a version. Auto-fetches lockVersion."""
-        current = await self.get_version(version_id)
-        lock_version = current.get("lockVersion", 0)
-        payload: dict = {"lockVersion": lock_version}
+        """Update a version."""
+        payload: dict = {}
         if "name" in data:
             payload["name"] = data["name"]
         if "description" in data:
@@ -2456,10 +2432,8 @@ class OpenProjectClient:
         return await self._request("POST", "/users", payload)
 
     async def update_user(self, user_id: int, data: dict) -> dict:
-        """Update an existing user (admin only). Auto-fetches lockVersion."""
-        current = await self.get_user(user_id)
-        lock_version = current.get("lockVersion", 0)
-        payload: dict = {"lockVersion": lock_version}
+        """Update an existing user (admin only)."""
+        payload: dict = {}
         if "first_name" in data:
             payload["firstName"] = data["first_name"]
         if "last_name" in data:
@@ -2572,9 +2546,7 @@ class OpenProjectClient:
 
     async def update_document(self, document_id: int, data: dict) -> dict:
         """Update a document's title or description."""
-        current = await self.get_document(document_id)
-        lock_version = current.get("lockVersion", 0)
-        payload: dict = {"lockVersion": lock_version}
+        payload: dict = {}
         if "title" in data:
             payload["title"] = data["title"]
         if "description" in data:
