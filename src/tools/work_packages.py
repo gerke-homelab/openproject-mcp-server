@@ -2,7 +2,7 @@
 
 import json
 import logging
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, ClassVar
 
@@ -1056,9 +1056,12 @@ async def list_work_package_activities(work_package_id: int) -> str:
         return format_error(f"Failed to list activities: {e!s}")
 
 
-async def _optional(request: Awaitable[dict[str, Any]]) -> dict[str, Any] | None:
+async def _optional(
+    request: Callable[..., Awaitable[dict[str, Any]]], *args: Any
+) -> dict[str, Any] | None:
+    """Return the answer to ``request(*args)``, or None if it fails."""
     try:
-        return await request
+        return await request(*args)
     except Exception as e:
         logger.info("Part of a work package is not available: %s", e)
         return None
@@ -1095,10 +1098,10 @@ async def get_work_package(work_package_id: int, all_comments: bool = False) -> 
         client = get_client()
 
         async with started(
-            _optional(client.get_work_package_activities(work_package_id))
+            _optional(client.get_work_package_activities, work_package_id)
         ) as activities_request:
             wp = await client.get_work_package(work_package_id)
-            schema = await _optional(_read_schema(client, wp))
+            schema = await _optional(_read_schema, client, wp)
             activities_result = await activities_request
 
         relations: list[dict[str, Any]] | None = None

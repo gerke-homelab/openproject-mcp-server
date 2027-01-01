@@ -1,9 +1,11 @@
 """Requests that a tool sends at the same time, and the connections they share."""
 
 import asyncio
+import ssl
 from collections import defaultdict
 from collections.abc import Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
+from inspect import CORO_CREATED, getcoroutinestate
 from unittest.mock import patch
 
 import pytest
@@ -14,7 +16,7 @@ from src.tools.projects import get_subprojects
 from src.tools.watchers import get_activity
 from src.tools.work_packages import get_work_package
 from src.utils.concurrency import started
-from src.utils.sessions import shared_sessions
+from src.utils.sessions import session_of, shared_sessions
 from tests.unit.live_shapes import activity, collection, relation, work_package
 
 WP = "/api/v3/work_packages/929"
@@ -35,6 +37,7 @@ class _Server:
         self.requests: list[str] = []
         self.connections: set = set()
         self.cookies: list[str] = []
+        self.hosts: list[str] = []
         self.cancelled: list[str] = []
         self.arrived: defaultdict[str, asyncio.Event] = defaultdict(asyncio.Event)
         self.answers_after: dict[str, str] = {}
@@ -62,6 +65,7 @@ class _Server:
         self.requests.append(f"{request.method} {request.path}")
         self.connections.add(request.transport)
         self.cookies.append(request.headers.get("Cookie", ""))
+        self.hosts.append(request.host)
         self.arrived[request.path].set()
         try:
             if request.path in self.answers_after:
@@ -197,6 +201,101 @@ async def test_started_request_is_cancelled_when_the_caller_is_cancelled():
     assert stopped.is_set()
 
 
+async def test_started_request_has_cleaned_up_before_the_block_ends():
+    running = asyncio.Event()
+    cleaned_up = False
+
+    async def slow():
+        nonlocal cleaned_up
+        running.set()
+        try:
+            await asyncio.sleep(60)
+        finally:
+            await asyncio.sleep(0.01)
+            cleaned_up = True
+
+    async with started(slow()):
+        await running.wait()
+
+    assert cleaned_up
+
+
+async def test_session_that_cannot_open_gives_an_error_and_leaves_no_request():
+    client = OpenProjectClient(base_url="http://op.test", api_key="k")
+    read_activities = client.get_work_package_activities
+    requests = []
+
+    def record(work_package_id):
+        requests.append(read_activities(work_package_id))
+        return requests[-1]
+
+    with (
+        patch.object(client, "_new_session", side_effect=OSError("no free socket")),
+        patch.object(client, "get_work_package_activities", record),
+        patch("src.tools.work_packages.get_client", return_value=client),
+    ):
+        text = await get_work_package(929)
+
+    assert "Failed to get work package #929: no free socket" in text
+    assert [r for r in requests if getcoroutinestate(r) == CORO_CREATED] == []
+
+
+@pytest.mark.parametrize("error", [None, ValueError("tool failed")])
+async def test_shared_session_is_closed_at_the_end_of_the_block(error):
+    client = OpenProjectClient(base_url="http://op.test", api_key="k")
+    with pytest.raises(ValueError) if error else nullcontext():
+        async with shared_sessions():
+            async with session_of(client, client._new_session) as session:
+                assert not session.closed
+            assert not session.closed
+            if error:
+                raise error
+
+    assert session.closed
+
+
+async def test_request_without_an_answer_ends_with_a_timeout(monkeypatch):
+    monkeypatch.setattr(OpenProjectClient, "_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(OpenProjectClient, "_MAX_RETRIES", 1)
+    async with _serving() as server:
+        server.answers_after = {PROJECT: "never"}
+        client = OpenProjectClient(base_url=server.url, api_key="k")
+        with pytest.raises(Exception, match=r"^Timeout accessing"):
+            await asyncio.wait_for(client._request("GET", "/projects/1"), 10)
+
+
+async def test_requests_go_through_the_proxy():
+    async with _serving() as server:
+        client = OpenProjectClient(
+            base_url="http://op.invalid", api_key="k", proxy=server.url
+        )
+        result = await client._request("GET", "/projects/1")
+
+    assert result == {"id": 1, "name": "Parent"}
+    assert server.hosts == ["op.invalid"]
+
+
+async def test_server_certificate_is_checked_with_the_trust_of_the_client(monkeypatch):
+    monkeypatch.setattr(OpenProjectClient, "_MAX_RETRIES", 1)
+    async with _serving() as server:
+        url = server.url.replace("http:", "https:")
+        client = OpenProjectClient(base_url=url, api_key="k")
+        refusal = ssl.SSLError(1, "refused by the trust of the client")
+        with (
+            patch.object(client.ssl_context, "wrap_bio", side_effect=refusal),
+            pytest.raises(Exception, match="refused by the trust of the client"),
+        ):
+            await client._request("GET", "/projects/1")
+
+
+async def test_session_outside_a_shared_block_is_closed_after_its_request():
+    client = OpenProjectClient(base_url="http://op.test", api_key="k")
+    async with session_of(client, client._new_session) as session:
+        assert not session.closed
+
+    assert session.closed
+
+
 async def test_requests_of_one_tool_call_share_a_connection_and_close_it():
     async with _serving() as server:
         client = OpenProjectClient(base_url=server.url, api_key="k")
@@ -215,7 +314,8 @@ async def test_requests_of_one_tool_call_share_a_connection_and_close_it():
 
 async def test_shared_connection_keeps_no_cookies():
     async with _serving() as server:
-        client = OpenProjectClient(base_url=server.url, api_key="k")
+        url = server.url.replace("127.0.0.1", "localhost")
+        client = OpenProjectClient(base_url=url, api_key="k")
         async with shared_sessions():
             await client._request("GET", "/projects/1")
             await client._request("GET", "/projects/1")

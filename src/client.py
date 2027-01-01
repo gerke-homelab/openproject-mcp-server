@@ -472,6 +472,7 @@ class OpenProjectClient:
     # Base for exponential backoff (seconds): 1, 2, 4, ... per attempt.
     _BACKOFF_BASE: ClassVar[float] = 1.0
     _MAX_RETRY_AFTER: ClassVar[float] = 30.0
+    _TIMEOUT_SECONDS: ClassVar[float] = 30.0
     _MAX_CONNECTIONS: ClassVar[int] = 5
     _MAX_IDLE_SECONDS: ClassVar[float] = 2.0
 
@@ -611,7 +612,7 @@ class OpenProjectClient:
         return await self._send(
             method,
             endpoint,
-            aiohttp.ClientTimeout(total=30),
+            aiohttp.ClientTimeout(total=self._TIMEOUT_SECONDS),
             lambda headers: {"headers": headers, "json": data},
         )
 
