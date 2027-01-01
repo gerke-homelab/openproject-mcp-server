@@ -16,7 +16,7 @@ async def test_list_reminders(client: OpenProjectClient, fresh_wp: int) -> None:
 
 async def test_create_reminder(client: OpenProjectClient, fresh_wp: int) -> None:
     remind_at = (
-        datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=7)
+        datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=7)
     ).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     created = await client.create_reminder(

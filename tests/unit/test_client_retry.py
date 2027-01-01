@@ -135,7 +135,7 @@ def test_retry_delay_prefers_retry_after_header():
 
 
 class _TimeoutThenOkSession:
-    """First request() raises asyncio.TimeoutError (aiohttp's total-timeout
+    """First request() raises TimeoutError (aiohttp's total-timeout
     surfaces this, NOT a ClientError); the second succeeds."""
 
     def __init__(self, response):
@@ -146,7 +146,7 @@ class _TimeoutThenOkSession:
     async def request(self, **kwargs):
         self.attempts += 1
         if self.attempts == 1:
-            raise asyncio.TimeoutError("timed out")
+            raise TimeoutError("timed out")
         yield self._response
 
     async def __aenter__(self):
@@ -157,7 +157,7 @@ class _TimeoutThenOkSession:
 
 
 def test_retries_on_timeout(monkeypatch):
-    # Regression for PR review: aiohttp timeouts raise asyncio.TimeoutError,
+    # Regression for PR review: aiohttp timeouts raise TimeoutError,
     # which is not an aiohttp.ClientError — must still be retried.
     sleeps = []
     session = _TimeoutThenOkSession(_FakeResponse(200, {"ok": True}))

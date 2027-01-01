@@ -65,7 +65,7 @@ def live_env() -> tuple[str, str]:
     return url, key
 
 
-@pytest_asyncio.fixture(scope="session")
+@pytest_asyncio.fixture(scope="session", loop_scope="session")
 async def client(live_env: tuple[str, str]) -> OpenProjectClient:
     url, key = live_env
     return OpenProjectClient(base_url=url, api_key=key)
@@ -76,7 +76,7 @@ async def client(live_env: tuple[str, str]) -> OpenProjectClient:
 # ---------------------------------------------------------------------------
 
 
-@pytest_asyncio.fixture(scope="session")
+@pytest_asyncio.fixture(scope="session", loop_scope="session")
 async def project_id(client: OpenProjectClient) -> int:
     """Return the ID of the test project (OPENPROJECT_PROJECT env var, default 'mcp-test')."""
     slug = os.environ.get("OPENPROJECT_PROJECT", "mcp-test")
@@ -89,7 +89,7 @@ async def project_id(client: OpenProjectClient) -> int:
     pytest.fail(f"Project '{slug}' not found. Available: {ids}")
 
 
-@pytest_asyncio.fixture(scope="session")
+@pytest_asyncio.fixture(scope="session", loop_scope="session")
 async def wp_type_id(client: OpenProjectClient, project_id: int) -> int:
     """Return the first available work package type ID for the project."""
     result = await client.get_types(project_id)
@@ -98,7 +98,7 @@ async def wp_type_id(client: OpenProjectClient, project_id: int) -> int:
     return int(types[0]["id"])
 
 
-@pytest_asyncio.fixture(scope="session")
+@pytest_asyncio.fixture(scope="session", loop_scope="session")
 async def current_user_id(client: OpenProjectClient) -> int:
     """Return the ID of the authenticated user."""
     result = await client.check_permissions()
@@ -107,7 +107,7 @@ async def current_user_id(client: OpenProjectClient) -> int:
     return int(user_id)
 
 
-@pytest_asyncio.fixture(scope="session")
+@pytest_asyncio.fixture(scope="session", loop_scope="session")
 async def api_paths(client: OpenProjectClient) -> set[str]:
     """Fetch the live OpenProject API spec and return the set of available paths.
 
@@ -126,7 +126,7 @@ async def api_paths(client: OpenProjectClient) -> set[str]:
         return set()
 
 
-@pytest_asyncio.fixture(scope="session")
+@pytest_asyncio.fixture(scope="session", loop_scope="session")
 async def bot_client(live_env: tuple[str, str]) -> OpenProjectClient | None:
     """Client authenticated as the mcp-test-bot user.
 
