@@ -126,6 +126,13 @@ def _link_to(collection: str, resource_id: int | None) -> dict[str, str | None]:
     return {"href": f"/api/v3/{collection}/{resource_id}"}
 
 
+def _text_or_value(value: Any) -> Any:
+    """Return the raw text of a Formattable value, and any other value as it is."""
+    if isinstance(value, dict) and "raw" in value:
+        return value["raw"]
+    return value
+
+
 def _verify_cleared(response: dict, payload: dict) -> None:
     """Raise if OpenProject kept a value for a field that the payload set to null.
 
@@ -135,9 +142,8 @@ def _verify_cleared(response: dict, payload: dict) -> None:
     kept = {
         name: response[name]
         for name, sent in payload.items()
-        if sent in (None, {"raw": None})
-        and response.get(name) is not None
-        and not (isinstance(response[name], dict) and not response[name].get("raw"))
+        if _text_or_value(sent) is None
+        and _text_or_value(response.get(name)) not in (None, "")
     }
     response_links = response.get("_links", {})
     for name, sent in payload.get("_links", {}).items():

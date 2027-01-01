@@ -100,6 +100,16 @@ async def test_update_sends_null_scalars():
             {"customField12": "kept"},
             "customField12 is still 'kept'",
         ),
+        (
+            {"custom_fields": {"customField3": {"format": "markdown", "raw": None}}},
+            {"customField3": {"format": "markdown", "raw": "kept", "html": ""}},
+            "customField3",
+        ),
+        (
+            {"custom_fields": {"customField8": None}},
+            {"customField8": 0},
+            "customField8 is still 0",
+        ),
     ],
 )
 async def test_update_raises_when_a_null_field_keeps_its_value(data, response, named):
@@ -124,10 +134,20 @@ async def test_update_error_names_only_the_fields_that_kept_a_value():
 async def test_update_accepts_every_empty_form_of_a_cleared_field():
     await _sent_payload(
         "update",
-        {"description": None, "startDate": None, "version_id": None},
+        {
+            "description": None,
+            "startDate": None,
+            "version_id": None,
+            "custom_fields": {
+                "customField3": {"format": "markdown", "raw": None},
+                "customField12": None,
+            },
+        },
         {
             "description": {"format": "markdown", "raw": "", "html": ""},
             "startDate": None,
+            "customField3": {"format": "markdown", "raw": None, "html": ""},
+            "customField12": "",
             "_links": {"version": {"href": None}},
         },
     )
