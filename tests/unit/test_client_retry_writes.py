@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import time
+from email.utils import formatdate
 
 import aiohttp
 import pytest
@@ -25,10 +26,14 @@ RESET_IN_RESPONSE = "reset in response"
 HTML_PAGE = "html page"
 CUT_JSON = "cut json"
 EMPTY_BODY = "empty body"
+JSON_NULL = "json null"
+JSON_LIST = "json list"
 BODIES = {
     HTML_PAGE: b"<html>sign in</html>",
     CUT_JSON: b'{"id": 1, "na',
     EMPTY_BODY: b"",
+    JSON_NULL: b"null",
+    JSON_LIST: b"[1]",
 }
 
 
@@ -201,19 +206,25 @@ async def test_success_status_with_a_lost_body_is_reported_as_accepted(method):
     assert server.commits == 1
 
 
-@pytest.mark.parametrize("fault", [HTML_PAGE, CUT_JSON, EMPTY_BODY])
+@pytest.mark.parametrize(
+    "fault", [HTML_PAGE, CUT_JSON, EMPTY_BODY, JSON_NULL, JSON_LIST]
+)
 @pytest.mark.parametrize("method", ["POST", "PATCH"])
 async def test_write_with_an_unreadable_success_answer_is_unknown(method, fault):
     async with FakeOpenProject([fault]) as server:
-        with pytest.raises(UnconfirmedWriteError, match=r"(?s)unknown.*not valid JSON"):
+        with pytest.raises(
+            UnconfirmedWriteError, match=r"(?s)unknown.*not a JSON object"
+        ):
             await _call(server, method)
     assert server.requests == [method]
 
 
-@pytest.mark.parametrize("fault", [HTML_PAGE, CUT_JSON, EMPTY_BODY])
+@pytest.mark.parametrize(
+    "fault", [HTML_PAGE, CUT_JSON, EMPTY_BODY, JSON_NULL, JSON_LIST]
+)
 async def test_get_with_an_unreadable_success_answer_is_an_error(fault):
     async with FakeOpenProject([fault]) as server:
-        with pytest.raises(Exception, match="not valid JSON") as error:
+        with pytest.raises(Exception, match="not a JSON object") as error:
             await _call(server, "GET")
     assert not isinstance(error.value, UnconfirmedWriteError)
 
@@ -444,3 +455,37 @@ async def test_error_page_that_is_not_utf8_keeps_the_result_unknown(upload, char
                 await client.upload_attachment("work_packages", 1, b"data", "a.txt")
             else:
                 await _call(server, "POST")
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf", "soon", "Mon, 99 Foo 2027"])
+async def test_invalid_retry_after_falls_back_to_the_backoff(value):
+    fault = reply(429, headers=f"Retry-After: {value}\r\n")
+    async with FakeOpenProject([fault]) as server:
+        await asyncio.wait_for(_call(server, "POST"), 1)
+    assert server.requests == ["POST", "POST"]
+
+
+async def test_retry_after_date_is_obeyed():
+    date = formatdate(time.time() + 2, usegmt=True)
+    async with FakeOpenProject(
+        [reply(429, headers=f"Retry-After: {date}\r\n")]
+    ) as server:
+        start = time.monotonic()
+        await _call(server, "POST")
+        assert time.monotonic() - start >= 0.9
+    assert server.requests == ["POST", "POST"]
+
+
+async def test_far_retry_after_date_gives_an_error_at_once():
+    date = formatdate(time.time() + 3600, usegmt=True)
+    async with FakeOpenProject(
+        [reply(429, headers=f"Retry-After: {date}\r\n")]
+    ) as server:
+        with pytest.raises(Exception, match="asks to wait"):
+            await asyncio.wait_for(_call(server, "POST"), 1)
+    assert server.requests == ["POST"]
+
+
+def test_past_retry_after_date_needs_no_wait():
+    past = {"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"}
+    assert OpenProjectClient._retry_delay(0, past) == 0

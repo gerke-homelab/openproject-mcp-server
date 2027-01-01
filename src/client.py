@@ -8,13 +8,15 @@ import asyncio
 import base64
 import json
 import logging
+import math
 import os
 import re
 import ssl
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
+from email.utils import parsedate_to_datetime
 from typing import Any, ClassVar
 from urllib.parse import quote, urljoin, urlsplit
 
@@ -57,6 +59,21 @@ def _offset_to_page(offset: int | None, page_size: int | None) -> int | None:
         return offset if offset >= 1 else 1
     # Clamp to a valid 1-based page: a negative offset floor-divides below 1.
     return max(1, (offset // page_size) + 1)
+
+
+def _retry_after_seconds(value: str) -> float | None:
+    """Return the wait that a Retry-After header asks for, or None if invalid."""
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            date = parsedate_to_datetime(value)
+            if date.tzinfo is None:
+                date = date.replace(tzinfo=timezone.utc)
+            seconds = (date - datetime.now(timezone.utc)).total_seconds()
+        except (TypeError, ValueError, OverflowError):
+            return None
+    return max(0.0, seconds) if math.isfinite(seconds) else None
 
 
 def without_credentials(text: str) -> str:
@@ -470,17 +487,13 @@ class OpenProjectClient:
     def _retry_delay(cls, attempt: int, headers: Any | None) -> float:
         """Compute the backoff delay for a retry attempt (0-indexed).
 
-        Honors a ``Retry-After`` header (seconds form) when present — the server's
-        instruction wins over our exponential backoff. Otherwise returns
-        ``_BACKOFF_BASE * 2**attempt``.
+        A valid ``Retry-After`` header (seconds or an HTTP date) wins over the
+        exponential backoff of ``_BACKOFF_BASE * 2**attempt``.
         """
-        if headers is not None:
-            retry_after = headers.get("Retry-After")
-            if retry_after:
-                try:
-                    return float(retry_after)
-                except (TypeError, ValueError):
-                    pass  # Non-numeric (HTTP-date form) — fall back to backoff.
+        retry_after = headers.get("Retry-After") if headers is not None else None
+        seconds = _retry_after_seconds(retry_after) if retry_after else None
+        if seconds is not None:
+            return seconds
         backoff: float = cls._BACKOFF_BASE * (2**attempt)
         return backoff
 
@@ -645,16 +658,18 @@ class OpenProjectClient:
         if not body and (status == 204 or method == "DELETE"):
             return {}
         try:
-            parsed: dict[str, Any] = json.loads(body)
+            parsed = json.loads(body)
         except json.JSONDecodeError:
-            failure = (
-                f"The answer (HTTP {status}) is not valid JSON, so it is possibly not "
-                f"from OpenProject: {body[:200] or 'empty body'}"
-            )
-            if is_write:
-                raise self._unconfirmed(method, None, failure) from None
-            raise Exception(failure) from None
-        return parsed
+            parsed = None
+        if isinstance(parsed, dict):
+            return parsed
+        failure = (
+            f"The answer (HTTP {status}) is not a JSON object, so it is possibly not "
+            f"from OpenProject: {body[:200] or 'empty body'}"
+        )
+        if is_write:
+            raise self._unconfirmed(method, None, failure)
+        raise Exception(failure)
 
     @staticmethod
     def _unconfirmed(
