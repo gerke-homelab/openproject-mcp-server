@@ -5,12 +5,17 @@ A local HTTP server plays OpenProject and the real aiohttp client talks to it.
 
 import asyncio
 import json
+import logging
 import time
 
 import aiohttp
 import pytest
 
-from src.client import OpenProjectClient, UnconfirmedWriteError
+from src.client import (
+    OpenProjectClient,
+    UnconfirmedWriteError,
+    without_credentials,
+)
 
 WRITES = ["POST", "PATCH", "DELETE"]
 OK = "ok"
@@ -389,3 +394,39 @@ async def test_get_follows_a_redirect_on_the_same_origin():
     async with FakeOpenProject([fault]) as server:
         assert (await _call(server, "GET"))["id"] == 1
     assert "authorization:" in server.heads[1]
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+@pytest.mark.parametrize("proxy_answers", [True, False])
+async def test_proxy_credentials_are_not_in_an_error_or_a_log(
+    scheme, proxy_answers, caplog
+):
+    caplog.set_level(logging.DEBUG)
+    async with FakeOpenProject([reply(502)] * 9) as proxy:
+        address = f"127.0.0.1:{proxy.port}"
+        if not proxy_answers:
+            proxy._server.close()
+            await proxy._server.wait_closed()
+        client = OpenProjectClient(
+            f"{scheme}://op.invalid", "k", proxy=f"http://proxyuser:proxypw@{address}"
+        )
+        with pytest.raises(Exception) as error:
+            await client._request("POST", "/items", {})
+    assert f"Using proxy: http://{address}" in caplog.text
+    for text in (str(error.value), caplog.text):
+        assert "proxypw" not in text
+        assert "proxyuser" not in text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("url='http://u:p@h:1/x'", "url='http://h:1/x'"),
+        ("http://u:p@h, https://v:q@i", "http://h, https://i"),
+        ("http://u:a/b@c#d@h", "http://h"),
+        ("http://h/a mail a@b.test", "http://h/a mail a@b.test"),
+        ("http://h:1/x", "http://h:1/x"),
+    ],
+)
+def test_credentials_are_removed_from_each_url(text, expected):
+    assert without_credentials(text) == expected

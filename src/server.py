@@ -11,7 +11,7 @@ import os
 from dotenv import load_dotenv
 from fastmcp import FastMCP
 
-from src.client import OpenProjectClient
+from src.client import OpenProjectClient, without_credentials
 
 # Load environment variables
 load_dotenv()
@@ -59,8 +59,8 @@ try:
     _client = OpenProjectClient(base_url=base_url, api_key=api_key, proxy=proxy)
 
     logger.info("✅ OpenProject MCP Server initialized")
-    logger.info(f"   Server: {base_url}")
-    logger.info(f"   Proxy: {proxy if proxy else 'None'}")
+    logger.info(f"   Server: {without_credentials(base_url)}")
+    logger.info(f"   Proxy: {without_credentials(proxy) if proxy else 'None'}")
 
 except Exception as e:
     logger.error(f"❌ Failed to initialize OpenProject client: {e}")

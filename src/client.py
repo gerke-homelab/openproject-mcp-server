@@ -59,6 +59,11 @@ def _offset_to_page(offset: int | None, page_size: int | None) -> int | None:
     return max(1, (offset // page_size) + 1)
 
 
+def without_credentials(text: str) -> str:
+    """Remove ``user:password@`` from each URL in a text, for errors and logs."""
+    return re.sub(r"://\S*@", "://", text)
+
+
 class ValueNotStoredError(ValueError):
     """A write succeeded, but the server did not store every value that was sent."""
 
@@ -448,9 +453,11 @@ class OpenProjectClient:
             "User-Agent": f"OpenProject-MCP/{__version__}",
         }
 
-        logger.info(f"OpenProject Client initialized for: {self.base_url}")
+        logger.info(
+            f"OpenProject Client initialized for: {without_credentials(self.base_url)}"
+        )
         if self.proxy:
-            logger.info(f"Using proxy: {self.proxy}")
+            logger.info(f"Using proxy: {without_credentials(self.proxy)}")
         if self.ca_bundle:
             logger.info(f"Using custom CA bundle: {self.ca_bundle}")
 
@@ -534,7 +541,8 @@ class OpenProjectClient:
         """
         url = f"{self.base_url}/api/v3{endpoint}"
         is_write = method != "GET" and not endpoint.endswith("/form")
-        logger.debug(f"API Request: {method} {url}")
+        safe_url = without_credentials(url)
+        logger.debug(f"API Request: {method} {safe_url}")
 
         async with aiohttp.ClientSession(
             connector=aiohttp.TCPConnector(ssl=self.ssl_context),
@@ -569,7 +577,9 @@ class OpenProjectClient:
                         if isinstance(e, asyncio.TimeoutError)
                         else "Network error"
                     )
-                    failure = f"{label} accessing {url}: {e!s}"
+                    failure = (
+                        f"{label} accessing {safe_url}: {without_credentials(str(e))}"
+                    )
                 else:
                     if response.status < 400:
                         return self._parse_body(method, response.status, body, is_write)
@@ -598,10 +608,10 @@ class OpenProjectClient:
                     )
                 attempt += 1
                 if attempt == self._MAX_RETRIES:
-                    logger.error(f"{method} {url} failed: {failure}")
+                    logger.error(f"{method} {safe_url} failed: {failure}")
                     raise Exception(failure)
                 logger.warning(
-                    f"{method} {url}: {failure}; "
+                    f"{method} {safe_url}: {failure}; "
                     f"retry {attempt}/{self._MAX_RETRIES - 1} in {delay:.1f}s"
                 )
                 await asyncio.sleep(delay)
