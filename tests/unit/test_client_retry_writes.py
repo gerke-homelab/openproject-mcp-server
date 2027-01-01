@@ -285,7 +285,7 @@ async def test_refused_connection_is_tried_again(method):
 async def test_write_that_never_connects_says_nothing_was_written(method):
     async with FakeOpenProject() as server:
         pass
-    with pytest.raises(Exception, match="Nothing was written") as error:
+    with pytest.raises(Exception, match="This request wrote nothing") as error:
         await _call(server, method)
     assert not isinstance(error.value, UnconfirmedWriteError)
 
@@ -299,7 +299,7 @@ async def test_timeout_before_the_request_is_sent_is_tried_again(caplog):
 
     server = await asyncio.start_server(accept_and_hang, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
-    with pytest.raises(Exception, match="Nothing was written"):
+    with pytest.raises(Exception, match="This request wrote nothing"):
         await _client(port, "https")._request("POST", "/items", {})
     retries = OpenProjectClient._MAX_RETRIES - 1
     repeated = [r for r in caplog.messages if f"/{retries} in " in r]
@@ -379,7 +379,7 @@ async def test_redirected_write_is_an_error_and_is_not_followed(method, status):
     assert "secret" not in text
     assert "pw" not in text
     assert isinstance(error.value, UnconfirmedWriteError) == is_unknown
-    assert ("Nothing was written" in text) != is_unknown
+    assert ("This request wrote nothing" in text) != is_unknown
     assert len(server.requests) == 1
 
 
@@ -393,7 +393,7 @@ async def test_redirected_write_is_an_error_and_is_not_followed(method, status):
 )
 async def test_redirect_error_names_the_target_if_there_is_one(headers, target):
     async with FakeOpenProject([reply(301, headers=headers)]) as server:
-        with pytest.raises(Exception, match="Nothing was written") as error:
+        with pytest.raises(Exception, match="This request wrote nothing") as error:
             await _call(server, "POST")
     assert f"redirect to {target}" in str(error.value)
 
@@ -561,14 +561,14 @@ async def test_moved_write_that_may_be_done_is_not_repeated():
 
 async def test_endless_redirect_of_a_write_is_an_error():
     async with FakeOpenProject([_moved(308)] * 50) as server:
-        with pytest.raises(Exception, match="Nothing was written"):
+        with pytest.raises(Exception, match="This request wrote nothing"):
             await _call(server, "POST")
     assert len(server.requests) <= OpenProjectClient._MAX_RETRIES
 
 
 async def test_write_with_a_301_on_the_same_origin_is_an_error():
     async with FakeOpenProject([_moved(301)]) as server:
-        with pytest.raises(Exception, match="Nothing was written"):
+        with pytest.raises(Exception, match="This request wrote nothing"):
             await _call(server, "POST")
     assert server.requests == ["POST"]
 

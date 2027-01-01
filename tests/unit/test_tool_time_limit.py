@@ -154,9 +154,42 @@ async def test_write_does_not_start_with_too_little_time_for_its_answer(method):
     assert not isinstance(error.value, UnconfirmedWriteError)
     text = str(error.value)
     assert f"{method} {client.base_url}/api/v3/items/1 was not sent" in text
-    assert "Nothing was written" in text
-    assert "API Error 503" in text
+    assert "The requests before it took too long" in text
+    assert "This request wrote nothing" in text
+    assert "API Error 503" not in text
     assert "OPENPROJECT_MCP_TOOL_TIMEOUT" in text
+
+
+async def test_write_that_does_not_start_names_an_earlier_unsolved_failure():
+    too_short = OpenProjectClient.MIN_WRITE_TIME - 0.1
+    answer = (429, "Retry-After: 99\r\n")
+    async with openproject(lambda method, path: answer) as (client, requests):
+        with time_limit(too_short):
+            with pytest.raises(Exception, match="asks to wait 99 s"):
+                await client._request("GET", "/items/1")
+            with pytest.raises(Exception, match="was not sent") as error:
+                await client._request("PATCH", "/items/1")
+    assert requests == ["GET /items/1"]
+    assert "Earlier in this call: API Error 429" in str(error.value)
+
+
+@pytest.mark.parametrize("seconds", [LONG_LIMIT, 9])
+async def test_connection_leaves_a_write_the_time_for_its_answer(seconds, monkeypatch):
+    limits = []
+
+    async def record(session, method, url, **kwargs):
+        connect_seconds = kwargs["trace_request_ctx"].connect_seconds
+        limits.append((kwargs["timeout"].total, connect_seconds))
+        raise RuntimeError("recorded")
+
+    monkeypatch.setattr("aiohttp.ClientSession._request", record)
+    client = OpenProjectClient(base_url="http://op.test", api_key="k")
+    with time_limit(seconds), pytest.raises(RuntimeError, match="recorded"):
+        await client._request("POST", "/x", {})
+    [(total, connect_seconds)] = limits
+    assert 0 < connect_seconds <= OpenProjectClient._CONNECT_TIMEOUT
+    left_for_the_answer = total - connect_seconds
+    assert left_for_the_answer >= OpenProjectClient.MIN_WRITE_TIME - 0.001
 
 
 @pytest.mark.parametrize("method", ["GET", "PATCH"])
@@ -168,7 +201,7 @@ async def test_wait_that_does_not_fit_fails_at_once_and_names_the_wait(method):
     assert "API Error 429" in text
     assert "asks to wait 29 s" in text
     assert "time limit of 28 s" in text
-    assert ("Nothing was written" in text) == (method == "PATCH")
+    assert ("This request wrote nothing" in text) == (method == "PATCH")
 
 
 async def test_write_is_not_sent_again_if_the_wait_leaves_too_little_time():
@@ -177,7 +210,7 @@ async def test_write_is_not_sent_again_if_the_wait_leaves_too_little_time():
         text = str(await failure_of(client, "POST", "/items", 30))
     assert requests == ["POST /items"]
     assert "asks to wait 26 s" in text
-    assert "Nothing was written" in text
+    assert "This request wrote nothing" in text
 
 
 @pytest.mark.parametrize(
@@ -211,19 +244,50 @@ async def test_error_names_the_limit_of_one_attempt_if_that_was_hit(monkeypatch)
     assert "used up" not in text
 
 
-async def test_time_in_an_error_is_never_zero_seconds():
+async def test_time_in_an_error_is_never_zero_seconds(monkeypatch):
+    monkeypatch.setattr(OpenProjectClient, "_MAX_RETRIES", 1)
     async with openproject(lambda method, path: HANG) as (client, _requests):
         text = str(await failure_of(client, "GET", "/items", 0.4))
-    assert "in less than 1 s" in text
+    assert "Timeout accessing" in text
     assert not re.search(r"\b0 s", text)
+
+
+async def test_retry_that_starts_too_late_names_the_failed_attempt(monkeypatch):
+    async def sleep_past_the_limit(seconds):
+        current_time_limit().end = 0
+
+    monkeypatch.setattr("src.client.asyncio.sleep", sleep_past_the_limit)
+    async with openproject(lambda method, path: (503, "")) as (client, requests):
+        with time_limit(LONG_LIMIT), pytest.raises(Exception) as error:
+            await client._request("GET", "/items")
+    assert requests == ["GET /items"]
+    assert "was not sent again" in str(error.value)
+    assert "API Error 503" in str(error.value)
 
 
 async def test_connection_that_hangs_ends_before_the_read_timeout(monkeypatch):
     monkeypatch.setattr(OpenProjectClient, "_CONNECT_TIMEOUT", 0.1)
     async with host_without_tls_answer() as (client, connections):
         text = str(await failure_of(client, "POST", "/items", LONG_LIMIT))
-    assert re.search(r"(?s)no connection.*OPENPROJECT_URL.*Nothing was written", text)
+    assert re.search(
+        r"(?s)no connection.*OPENPROJECT_URL.*This request wrote nothing", text
+    )
     assert len(connections) == OpenProjectClient._MAX_RETRIES
+
+
+async def test_redirect_to_a_host_that_does_not_connect_names_the_connection(
+    monkeypatch,
+):
+    monkeypatch.setattr(OpenProjectClient, "_CONNECT_TIMEOUT", 0.1)
+    monkeypatch.setattr(OpenProjectClient, "_MAX_RETRIES", 1)
+    async with host_without_tls_answer() as (target, _connections):
+        answer = (302, f"Location: {target.base_url}/x\r\n")
+        async with openproject(lambda method, path: answer) as (client, requests):
+            text = str(await failure_of(client, "GET", "/items", LONG_LIMIT))
+    assert requests == ["GET /items"]
+    assert "no connection" in text
+    assert "no complete answer" not in text
+    assert "60%" not in text
 
 
 async def test_connection_that_hangs_until_the_limit_is_named_as_connection():

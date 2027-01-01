@@ -692,7 +692,7 @@ class OpenProjectClient:
         enough time for a normal answer. A read that gets no answer is stopped
         earlier, so that there is time to send it again. The connection (DNS, TCP
         and TLS) has a shorter limit, because its time does not depend on the work
-        that OpenProject does.
+        that OpenProject does. It also ends early enough to leave a write its time.
 
         Args:
             method: HTTP method
@@ -720,11 +720,12 @@ class OpenProjectClient:
             else session_of(self, self._new_session)
         ) as session:
             attempt = 0
+            failure = ""
             while True:
                 start = time.monotonic()
                 seconds = limit.remaining()
                 if seconds <= min_seconds:
-                    raise self._too_late(method, safe_url, is_write, limit)
+                    raise self._too_late(method, safe_url, is_write, limit, failure)
                 read_seconds = self._READ_SHARE * limit.seconds
                 is_shortened = not is_write and read_seconds < seconds
                 if is_shortened:
@@ -809,47 +810,56 @@ class OpenProjectClient:
                 if is_refused and status != 429 and (is_write or body is not None):
                     raise OpenProjectAPIError(failure, body or "", status)
                 if is_write and not delivery.reached_server:
-                    failure += "\n\nThe request was not sent. Nothing was written."
+                    note = "\n\nThe request was not sent. This request wrote nothing."
                 elif is_write:
-                    failure += "\n\nNothing was written."
+                    note = "\n\nThis request wrote nothing."
+                else:
+                    note = ""
 
                 delay = self._retry_delay(attempt, headers)
                 if self._requested_wait(headers):
-                    failure += (
+                    note += (
                         f"\n\nThe server asks to wait {describe_seconds(delay)} before "
                         f"the next request."
                     )
-                limit.last_failure = failure
-                if delay > self._MAX_RETRY_AFTER:
-                    raise Exception(failure)
                 attempt += 1
-                if attempt == self._MAX_RETRIES:
-                    logger.error(f"{method} {safe_url} failed: {failure}")
-                    raise Exception(failure)
-                if delay + min_seconds >= limit.remaining():
-                    logger.error(f"{method} {safe_url} reached the limit: {failure}")
-                    raise Exception(f"{failure}\n\n{limit.explain()}")
+                is_last = attempt == self._MAX_RETRIES or delay > self._MAX_RETRY_AFTER
+                is_late = delay + min_seconds >= limit.remaining()
+                if is_last or is_late:
+                    limit.last_failure = failure
+                    if not is_last:
+                        note += f"\n\n{limit.explain()}"
+                    logger.error(f"{method} {safe_url} failed: {failure}{note}")
+                    raise Exception(f"{failure}{note}")
                 logger.warning(
-                    f"{method} {safe_url}: {failure}; "
+                    f"{method} {safe_url}: {failure}{note}; "
                     f"retry {attempt}/{self._MAX_RETRIES - 1} in {delay:.1f}s"
                 )
                 await wait_before_repeat(delay)
 
     def _too_late(
-        self, method: str, safe_url: str, is_write: bool, limit: TimeLimit
+        self,
+        method: str,
+        safe_url: str,
+        is_write: bool,
+        limit: TimeLimit,
+        failure: str,
     ) -> Exception:
-        """Build the error for a request that the time limit leaves no time for."""
-        text = f"{method} {safe_url} was not sent."
+        """Build the error for a request that the time limit leaves no time for.
+
+        ``failure`` is the reason why the previous attempt of this request failed.
+        """
+        text = f"{method} {safe_url} was not sent{' again' if failure else ''}."
         if is_write:
             text += (
-                f" Nothing was written. A write starts only if at least "
+                f" This request wrote nothing. A write starts only if at least "
                 f"{self.MIN_WRITE_TIME:g} s are left, because a write that is cut "
                 f"off has an unknown result."
             )
-        cause = limit.last_failure or "The requests before it took too long."
-        return Exception(
-            f"{text}\n\nEarlier in this call: {cause}\n\n{limit.explain()}"
-        )
+        cause = "The requests before it took too long."
+        if failure or limit.last_failure:
+            cause = f"Earlier in this call: {failure or limit.last_failure}"
+        return Exception(f"{text}\n\n{cause}\n\n{limit.explain()}")
 
     def _redirected(
         self,
@@ -872,7 +882,7 @@ class OpenProjectClient:
         )
         if is_write and status in (302, 303):
             return self._unconfirmed(method, None, f"{failure} {hint}")
-        return Exception(f"{failure} Nothing was written. {hint}")
+        return Exception(f"{failure} This request wrote nothing. {hint}")
 
     def _parse_body(
         self, method: str, status: int, body: str, is_write: bool

@@ -18,7 +18,7 @@ def describe_seconds(seconds: float) -> str:
 class TimeLimit:
     """The moment by which ``scope``, mostly a tool call, must have its answer.
 
-    ``last_failure`` is the text of the last attempt that got no usable answer.
+    ``last_failure`` says why the last request failed that no retry could solve.
     """
 
     seconds: float
