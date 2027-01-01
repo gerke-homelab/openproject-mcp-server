@@ -15,15 +15,22 @@ import aiohttp
 import fastmcp
 import truststore
 from fastmcp import FastMCP
-from fastmcp.server.auth import AuthProvider, OAuthProxy
+from fastmcp.server.auth import (
+    AuthContext,
+    AuthProvider,
+    MultiAuth,
+    OAuthProxy,
+)
 from fastmcp.server.auth.oidc_proxy import OIDCConfiguration
 from fastmcp.server.dependencies import get_access_token
+from fastmcp.server.middleware import AuthMiddleware
 from pydantic import AnyHttpUrl
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from src.client import OpenProjectClient
 from src.config import DATA_DIR, OIDC_ISSUER, ConfigurationError, HttpSettings
+from src.github_actions import GITHUB_ISSUER, GitHubActionsVerifier
 from src.log_format import use_one_format
 from src.login import LoginProxy, ProviderTokenVerifier
 
@@ -162,7 +169,15 @@ class RemoteAccess:
         self._prepare_data_dir()
         provider = discover(settings.oidc_issuer)
         self._exchange = TokenExchange(settings, str(provider.token_endpoint))
-        self.auth: AuthProvider = self._login(provider)
+        login = self._login(provider)
+        self.auth: AuthProvider = login
+        if settings.github is not None:
+            self.auth = MultiAuth(
+                server=login,
+                server_source_id="login",
+                verifiers={"github": GitHubActionsVerifier(settings.github)},
+                required_scopes=[],
+            )
 
     def _prepare_data_dir(self) -> None:
         path = self._settings.data_dir
@@ -202,7 +217,15 @@ class RemoteAccess:
         access = get_access_token()
         if access is None:
             raise SignInError(f"This request has no login. {LOG_IN_AGAIN}")
-        if access.claims.get("iss") != self._settings.oidc_issuer:
+        issuer = access.claims.get("iss")
+        if issuer == GITHUB_ISSUER and self._settings.github is not None:
+            return OpenProjectClient(
+                base_url=self._openproject_url,
+                api_key=self._settings.github.api_key,
+                unauthorized_hint="An administrator must check the GitHub bot's key.",
+                proxy=self._proxy,
+            )
+        if issuer != self._settings.oidc_issuer:
             raise SignInError("This token source has no OpenProject identity.")
         subject_token = access.token
         return OpenProjectClient(
@@ -211,6 +234,13 @@ class RemoteAccess:
             unauthorized_hint=f"OpenProject did not accept your login. {LOG_IN_AGAIN}",
             proxy=self._proxy,
         )
+
+    def may_use(self, context: AuthContext) -> bool:
+        """People may use every active tool; any other caller may only read."""
+        if context.token is None:
+            return False
+        is_person = context.token.claims.get("iss") == self._settings.oidc_issuer
+        return is_person or "read" in context.component.tags
 
 
 async def _healthz(_request: Request) -> JSONResponse:
@@ -221,6 +251,7 @@ def serve(mcp: FastMCP, access: RemoteAccess, settings: HttpSettings) -> None:
     """Run the HTTP server with the login in front of every MCP request."""
     use_one_format()
     mcp.auth = access.auth
+    mcp.add_middleware(AuthMiddleware(auth=access.may_use))
     mcp.custom_route("/healthz", methods=["GET"])(_healthz)
     mcp.run(
         transport="http",

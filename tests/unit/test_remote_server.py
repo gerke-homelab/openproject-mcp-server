@@ -12,6 +12,7 @@ from fake_identity import EXCHANGE, MCP_CLIENT
 from remote_harness import (
     CLAUDE_CLIENTS,
     FAST_PINGS,
+    GITHUB_WORKFLOW,
     OFFLINE_CLIENT_METADATA_START,
     SHARED_CLIENT_START,
     Browser,
@@ -28,6 +29,11 @@ def servers(tmp_path_factory):
         tmp_path_factory.mktemp("good"), FAST_PINGS + OFFLINE_CLIENT_METADATA_START
     )
     shared = RemoteServer(tmp_path_factory.mktemp("shared"), SHARED_CLIENT_START)
+    shared.environment = {
+        name: value
+        for name, value in shared.environment.items()
+        if not name.startswith("OPENPROJECT_MCP_GITHUB_")
+    }
     try:
         for server in (good, shared):
             server.start()
@@ -311,6 +317,20 @@ def test_a_token_that_this_server_did_not_issue_is_refused(server):
     assert server.post(server.idp.sign(claims)).status_code == 401
 
 
+def test_a_github_token_is_refused_when_github_access_is_not_configured(servers):
+    without_github = servers[1]
+    claims = {
+        "iss": "https://token.actions.githubusercontent.com",
+        "aud": without_github.url,
+        "sub": "repo:octo/repo:ref:refs/heads/main",
+        "repository_owner_id": "1001",
+        "repository_id": "2001",
+        "workflow_ref": GITHUB_WORKFLOW,
+        "event_name": "schedule",
+    }
+    assert without_github.post(without_github.idp.sign(claims)).status_code == 401
+
+
 @pytest.mark.parametrize("tool", ["check_permissions", "test_connection"])
 async def test_a_user_whom_openproject_does_not_know_is_told_to_log_in(server, tool):
     async with server.client(Login(server, "carol")) as client:
@@ -474,6 +494,7 @@ async def test_the_log_contains_no_token_code_or_secret_even_at_debug(server):
     secrets = {
         *server.idp.secrets,
         server.signing_key,
+        server.github_api_key,
         tokens.access_token,
         tokens.refresh_token,
         login.callback["code"],

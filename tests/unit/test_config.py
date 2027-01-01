@@ -16,6 +16,16 @@ COMPLETE = {
     "OPENPROJECT_MCP_JWT_SIGNING_KEY": "signing-key-value-" * 2,
 }
 
+GITHUB = {
+    "OPENPROJECT_MCP_GITHUB_OWNER_IDS": "1001",
+    "OPENPROJECT_MCP_GITHUB_REPOSITORY_IDS": "2001, 2002",
+    "OPENPROJECT_MCP_GITHUB_WORKFLOW_REFS": (
+        "octo/repo/.github/workflows/agent.yml@refs/heads/main"
+    ),
+    "OPENPROJECT_MCP_GITHUB_AUDIENCE": "https://mcp.example.com",
+    "OPENPROJECT_MCP_GITHUB_API_KEY": "github-key-value",
+}
+
 
 def problem(env):
     with pytest.raises(ConfigurationError) as caught:
@@ -96,6 +106,46 @@ def test_login_settings_without_http_mode_are_refused():
 )
 def test_an_unusable_value_is_named(name, value):
     assert name in problem(COMPLETE | {name: value})
+
+
+def test_github_access_is_off_unless_configured():
+    assert load_http_settings(COMPLETE).github is None
+
+
+def test_github_access_loads():
+    settings = load_http_settings(COMPLETE | GITHUB)
+    assert settings.github.repository_ids == {"2001", "2002"}
+    assert "github-key-value" not in repr(settings)
+
+
+@pytest.mark.parametrize("name", GITHUB)
+def test_github_access_needs_every_setting(name):
+    env = COMPLETE | {k: v for k, v in GITHUB.items() if k != name}
+    assert f"{name} is required for GitHub Actions access" in problem(env)
+
+
+def test_github_access_without_http_mode_is_refused():
+    assert "OPENPROJECT_MCP_GITHUB_API_KEY" in problem(GITHUB)
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("OPENPROJECT_MCP_GITHUB_OWNER_IDS", "octo"),
+        ("OPENPROJECT_MCP_GITHUB_REPOSITORY_IDS", "2001,octo/repo"),
+        ("OPENPROJECT_MCP_GITHUB_WORKFLOW_REFS", "octo/repo"),
+        (
+            "OPENPROJECT_MCP_GITHUB_WORKFLOW_REFS",
+            "octo/repo/.github/workflows/agent.yml@refs/heads/*",
+        ),
+        (
+            "OPENPROJECT_MCP_GITHUB_WORKFLOW_REFS",
+            "octo/repo/.github/workflows/agent.yml@refs/pull/1/merge",
+        ),
+    ],
+)
+def test_github_access_refuses_names_and_wildcards(name, value):
+    assert name in problem(COMPLETE | GITHUB | {name: value})
 
 
 def test_neither_errors_nor_repr_show_a_secret():

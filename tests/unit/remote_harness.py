@@ -22,11 +22,17 @@ from fastmcp.client.auth import OAuth
 from key_value.aio.stores.memory import MemoryStore
 from mcp.shared.auth import AuthorizationCodeResult
 
+GITHUB_WORKFLOW = "octo/repo/.github/workflows/agent.yml@refs/heads/main"
 REPO = Path(__file__).resolve().parents[2]
 START = "from src.server import main; main()"
 FAST_PINGS = """
 from sse_starlette.sse import EventSourceResponse
 EventSourceResponse.DEFAULT_PING_INTERVAL = 1
+"""
+GITHUB_KEYS_FROM_ENVIRONMENT = """
+import os
+from src import github_actions
+github_actions.GITHUB_JWKS_URI = os.environ["TEST_GITHUB_JWKS_URI"]
 """
 CLAUDE_CLIENTS = {
     "https://claude.ai/oauth/claude-code-client-metadata": {
@@ -48,6 +54,7 @@ async def fetch(url, **kwargs):
     return ssrf.SSRFFetchResponse(json.dumps(document).encode(), 200, {{}})
 cimd.ssrf_safe_fetch_response = fetch
 """
+    + GITHUB_KEYS_FROM_ENVIRONMENT
     + START
 )
 SHARED_CLIENT_START = (
@@ -92,6 +99,8 @@ class RemoteServer:
         self.data_dir = directory / "data"
         self.idp = FakeIdentityProvider(f"{self.url}/auth/callback")
         self.openproject = FakeOpenProject(self.idp)
+        self.github_api_key = secrets.token_hex(24)
+        self.openproject.api_keys[self.github_api_key] = "github-bot"
         self.signing_key = secrets.token_hex(32)
         self.environment = {
             "OPENPROJECT_MCP_TRANSPORT": "http",
@@ -104,6 +113,12 @@ class RemoteServer:
             "OPENPROJECT_MCP_OIDC_CLIENT_SECRET": self.idp.client_secret,
             "OPENPROJECT_MCP_OPENPROJECT_CLIENT_ID": OPENPROJECT_CLIENT,
             "OPENPROJECT_MCP_JWT_SIGNING_KEY": self.signing_key,
+            "OPENPROJECT_MCP_GITHUB_OWNER_IDS": "1001",
+            "OPENPROJECT_MCP_GITHUB_REPOSITORY_IDS": "2001,2002",
+            "OPENPROJECT_MCP_GITHUB_WORKFLOW_REFS": GITHUB_WORKFLOW,
+            "OPENPROJECT_MCP_GITHUB_AUDIENCE": self.url,
+            "OPENPROJECT_MCP_GITHUB_API_KEY": self.github_api_key,
+            "TEST_GITHUB_JWKS_URI": f"{self.idp.url}/jwks",
             "LOG_LEVEL": "DEBUG",
             "FASTMCP_LOG_LEVEL": "DEBUG",
         }
