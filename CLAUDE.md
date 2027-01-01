@@ -58,9 +58,11 @@ The server is a [FastMCP](https://github.com/jlowin/fastmcp) application. The in
 
 1. `FastMCP` instance (`mcp`) is created
 2. Tag-based filtering is applied via `mcp.enable()` / `mcp.disable()` (driven by `OPENPROJECT_MCP_INCLUDE_TAGS` / `OPENPROJECT_MCP_EXCLUDE_TAGS` env vars)
-3. `OpenProjectClient` is instantiated and stored as module-level `_client`
+3. In stdio mode, `OpenProjectClient` is instantiated and stored as module-level `_client`
 4. All tool modules are imported — the `@mcp.tool` decorators register tools with `mcp` as a side effect of import
 5. `mcp.list_tools()` is called once to log the tool count
+
+**HTTP mode:** `src/config.py` reads the settings and returns `None` for stdio. In HTTP mode `main()` builds `RemoteAccess` (`src/remote.py`), and `get_client()` returns a new client for each call, which acts as the logged-in user. Never cache or share that client or its token. `OpenProjectMCP.http_app()` refuses to run without a login. `src/limits.py` bounds every request, `src/login.py` adapts FastMCP's OAuth proxy and overrides some of its private methods: read those methods again when you update FastMCP. `src/client_documents.py` is the only code that requests a URL that a caller chose: keep its list of hosts, and its threads apart from all other work. See `docs/remote-access.md`.
 
 **Adding a tool:** Create or edit a file in `src/tools/`, decorate the function with `@mcp.tool(tags={...})`, and add the module to the import block in `src/server.py`. Every tool must carry exactly one access tag (`read` or `write`) plus at least one category tag. `test_tags.py` enforces this.
 
@@ -72,11 +74,12 @@ The server is a [FastMCP](https://github.com/jlowin/fastmcp) application. The in
 
 ## Environment variables
 
-See `env_example.txt` for the full list. Required at runtime: `OPENPROJECT_URL`, `OPENPROJECT_API_KEY`. Unit tests stub these out; integration tests need real values.
+See `env_example.txt` for the full list. Required at runtime: `OPENPROJECT_URL`, and in stdio mode `OPENPROJECT_API_KEY`. Unit tests stub these out; integration tests need real values.
 
 ## Testing conventions
 
 - **Unit tests** (`tests/unit/`): mock `get_client` at the tool module level (`patch("src.tools.<module>.get_client")`). Set `OPENPROJECT_URL` and `OPENPROJECT_API_KEY` env vars at module top before importing from `src`.
+- **HTTP mode tests** (`tests/unit/test_remote_server.py`, `test_limits.py`, `test_github_actions.py`): run the real server process against the fakes in `fake_identity.py`, through `remote_harness.py`.
 - **Integration tests** (`tests/integration/`): marked `@pytest.mark.integration`, use live fixtures from `conftest.py`. Never hardcode IDs — use the session-scoped fixtures (`project_id`, `wp_type_id`, etc.).
 - CI and local both use `uv sync --dev` (dependency-groups key).
 

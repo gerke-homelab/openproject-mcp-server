@@ -36,6 +36,19 @@ OPENPROJECT_API_KEY=your-api-token-here
 # Log level: DEBUG | INFO | WARNING | ERROR (default: INFO)
 # LOG_LEVEL=INFO
 
+# ── HTTP mode (docs/remote-access.md) ─────────────────────────────────────────
+
+# Serve remote clients with OAuth login instead of stdio.
+# OPENPROJECT_API_KEY must not be set in this mode.
+# OPENPROJECT_MCP_TRANSPORT=http
+# OPENPROJECT_MCP_PUBLIC_URL=https://mcp.example.com
+# OPENPROJECT_MCP_DATA_DIR=/var/lib/openproject-mcp
+# OPENPROJECT_MCP_OIDC_ISSUER=https://auth.example.com/application/o/openproject-mcp/
+# OPENPROJECT_MCP_OIDC_CLIENT_ID=
+# OPENPROJECT_MCP_OIDC_CLIENT_SECRET=
+# OPENPROJECT_MCP_OPENPROJECT_CLIENT_ID=
+# OPENPROJECT_MCP_JWT_SIGNING_KEY=
+
 # ── Integration tests only ────────────────────────────────────────────────────
 
 # Project slug for integration tests (default: mcp-test)
