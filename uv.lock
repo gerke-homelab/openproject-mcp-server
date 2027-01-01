@@ -1337,18 +1337,16 @@ version = "4.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
-    { name = "certifi" },
     { name = "fastmcp" },
     { name = "mcp" },
     { name = "pydantic" },
     { name = "python-dotenv" },
-    { name = "starlette" },
     { name = "truststore" },
-    { name = "uvicorn" },
 ]
 
 [package.dev-dependencies]
 dev = [
+    { name = "certifi" },
     { name = "mypy" },
     { name = "pre-commit" },
     { name = "pytest" },
@@ -1359,18 +1357,16 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "aiohttp", specifier = ">=3.14.3,<4.0.0" },
-    { name = "certifi", specifier = ">=2026.7.22" },
     { name = "fastmcp", specifier = ">=4.1.6,<5.0.0" },
     { name = "mcp", specifier = ">=2.3.0,<3.0.0" },
     { name = "pydantic", specifier = ">=2.13.4,<3.0.0" },
     { name = "python-dotenv", specifier = ">=1.2.2" },
-    { name = "starlette", specifier = ">=1.6.0" },
     { name = "truststore", specifier = ">=0.10.5" },
-    { name = "uvicorn", specifier = ">=0.52.1" },
 ]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "certifi", specifier = ">=2026.7.22" },
     { name = "mypy", specifier = ">=2.3.0" },
     { name = "pre-commit", specifier = ">=4.6.2" },
     { name = "pytest", specifier = ">=9.1.1" },

@@ -28,10 +28,7 @@ dependencies = [
     "mcp>=2.3.0,<3.0.0",
     "aiohttp>=3.14.3,<4.0.0",
     "python-dotenv>=1.2.2",
-    "certifi>=2026.7.22",
     "pydantic>=2.13.4,<3.0.0",
-    "uvicorn>=0.52.1",
-    "starlette>=1.6.0",
     "truststore>=0.10.5",
 ]
 
@@ -64,6 +61,7 @@ markers = [
 
 [dependency-groups]
 dev = [
+    "certifi>=2026.7.22",
     "mypy>=2.3.0",
     "pre-commit>=4.6.2",
     "pytest>=9.1.1",
