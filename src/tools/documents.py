@@ -97,6 +97,12 @@ async def get_document(document_id: int) -> str:
 async def update_document(input: UpdateDocumentInput) -> str:
     """Update a document's title or description.
 
+    The page of a collaborative document shows the text of its editor, not the
+    description, and the next change in the editor replaces the description. This
+    tool cannot change the text of the editor. It says so if the editor has text;
+    OpenProject does not show whether a document with an empty editor is
+    collaborative.
+
     Args:
         input: Document ID and optional title/description to update
 

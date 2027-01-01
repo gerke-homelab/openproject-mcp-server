@@ -280,3 +280,9 @@ async def test_refused_delete_raises(method, endpoint):
 
     with pytest.raises(Exception, match=REFUSAL):
         await getattr(api.client, method)(5)
+
+
+async def test_document_is_sent_as_plain_text_without_a_lock_version():
+    api = FakeApi(documents__7={"title": "t"})
+    await api.client.update_document(7, {"title": "n", "description": "d"})
+    assert api.writes == [("PATCH", "/documents/7", {"title": "n", "description": "d"})]

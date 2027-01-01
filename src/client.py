@@ -2836,12 +2836,16 @@ class OpenProjectClient:
         return await self._request("GET", f"/documents/{document_id}")
 
     async def update_document(self, document_id: int, data: dict) -> dict:
-        """Update a document's title or description."""
+        """Update a document's title or description.
+
+        This endpoint takes only attribute names and plain text: it has no lock
+        version, and it would store a Formattable object as text.
+        """
         payload: dict = {}
         if "title" in data:
             payload["title"] = data["title"]
         if "description" in data:
-            payload["description"] = {"raw": data["description"]}
+            payload["description"] = data["description"]
         return await self._request("PATCH", f"/documents/{document_id}", payload)
 
     # ── Phase F: storages ───────────────────────────────────────────────────
