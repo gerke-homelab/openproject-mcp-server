@@ -77,9 +77,10 @@ async def list_time_entries(
 
         filters = []
         if work_package_id:
-            filters.append(
-                {"work_package": {"operator": "=", "values": [str(work_package_id)]}}
-            )
+            filters += [
+                {"entity_type": {"operator": "=", "values": ["WorkPackage"]}},
+                {"entity_id": {"operator": "=", "values": [str(work_package_id)]}},
+            ]
         if user_id:
             filters.append({"user": {"operator": "=", "values": [str(user_id)]}})
         if from_date or to_date:

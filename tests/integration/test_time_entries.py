@@ -155,3 +155,52 @@ async def test_refused_time_entry_query_shows_the_filters(
 
     assert "User filter has invalid values." in result
     assert '{"user": {"operator": "=", "values": ["999999999"]}}' in result
+
+
+async def test_list_time_entries_of_one_work_package(
+    client: OpenProjectClient,
+    call_tool: Callable[..., Awaitable[str]],
+    project_id: int,
+    wp_type_id: int,
+    fresh_wp: int,
+) -> None:
+    other = await client.create_work_package(
+        {"project": project_id, "subject": "time-entry-other", "type": wp_type_id}
+    )
+    try:
+        entry = await client.create_time_entry(
+            {
+                "work_package_id": fresh_wp,
+                "hours": 1.5,
+                "spent_on": datetime.date.today().isoformat(),
+            }
+        )
+        try:
+            own = await call_tool("list_time_entries", work_package_id=fresh_wp)
+            assert f"#{entry['id']}**" in own
+            assert "**Total Hours**: 1.5 (all 1 matching entries)" in own
+
+            second = await client.create_time_entry(
+                {
+                    "work_package_id": fresh_wp,
+                    "hours": 2,
+                    "spent_on": datetime.date.today().isoformat(),
+                }
+            )
+            try:
+                paged = await call_tool(
+                    "list_time_entries", work_package_id=fresh_wp, page_size=1
+                )
+                assert "Showing 1-1 of 2 total" in paged
+                assert "**Total Hours**: 3.5 (all 2 matching entries)" in paged
+            finally:
+                await client.delete_time_entry(second["id"])
+
+            unrelated = await call_tool(
+                "list_time_entries", work_package_id=other["id"]
+            )
+            assert unrelated == "No time entries found."
+        finally:
+            await client.delete_time_entry(entry["id"])
+    finally:
+        await client.delete_work_package(other["id"])
