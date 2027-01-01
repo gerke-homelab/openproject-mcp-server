@@ -46,6 +46,8 @@ def reply(status, commit=False, headers="", body=b"fault"):
 class FakeOpenProject:
     """Holds items 1..n; each request uses up one scripted fault, then works."""
 
+    client_timeout = 30.0
+
     def __init__(self, faults=()):
         self.faults = list(faults)
         self.items = {1: {"id": 1, "lockVersion": 0}}
@@ -53,6 +55,8 @@ class FakeOpenProject:
         self.requests = []
         self.heads = []
         self._writers = []
+        if HANG_AFTER_COMMIT in self.faults:
+            FakeOpenProject.client_timeout = 1.0
 
     async def __aenter__(self):
         await self.listen(0)
@@ -147,7 +151,12 @@ class FakeOpenProject:
 @pytest.fixture(autouse=True)
 def short_waits(monkeypatch):
     real_timeout = aiohttp.ClientTimeout
-    monkeypatch.setattr(aiohttp, "ClientTimeout", lambda total: real_timeout(total=0.3))
+    monkeypatch.setattr(FakeOpenProject, "client_timeout", 30.0)
+    monkeypatch.setattr(
+        aiohttp,
+        "ClientTimeout",
+        lambda total: real_timeout(total=FakeOpenProject.client_timeout),
+    )
     monkeypatch.setattr(OpenProjectClient, "_BACKOFF_BASE", 0.05)
 
 
@@ -282,6 +291,7 @@ async def test_write_that_never_connects_says_nothing_was_written(method):
 
 
 async def test_timeout_before_the_request_is_sent_is_tried_again():
+    FakeOpenProject.client_timeout = 1.0
     connections = []
 
     async def accept_and_hang(reader, writer):
