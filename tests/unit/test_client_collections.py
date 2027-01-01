@@ -80,3 +80,20 @@ async def test_all_pages_are_read_for_a_low_server_maximum():
     client, _ = paged_server(total=45, max_page_size=7)
     result = await client.get_work_packages()
     assert [e["id"] for e in result["_embedded"]["elements"]] == list(range(45))
+
+
+@pytest.mark.parametrize("offset", [0, 5, 20, 40, 50, 60])
+async def test_a_page_of_a_collection_without_paging_holds_the_requested_rows(offset):
+    client, requests = paged_server(total=54, max_page_size=None)
+    result = await client._get_collection("/queries", offset=offset, page_size=20)
+    rows = [element["id"] for element in result["_embedded"]["elements"]]
+    assert rows == list(range(54))[offset : offset + 20]
+    assert (result["total"], result["count"]) == (54, len(rows))
+    assert len(requests) == 1
+
+
+async def test_a_long_collection_without_paging_is_read_once():
+    client, requests = paged_server(total=2500, max_page_size=None)
+    result = await client._get_collection("/queries")
+    assert [e["id"] for e in result["_embedded"]["elements"]] == list(range(2500))
+    assert len(requests) == 1

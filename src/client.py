@@ -806,6 +806,8 @@ class OpenProjectClient:
 
         The server lowers ``pageSize`` to its own maximum and counts the pages in
         that size. The rows are then read in pages of the size that it reports.
+        An answer without ``pageSize`` is the whole collection: OpenProject does
+        not page some collections, such as the queries.
         Reading stops at ``_COLLECTION_LIMIT`` elements without ``page_size``;
         ``total`` is then higher than ``count``.
 
@@ -832,21 +834,25 @@ class OpenProjectClient:
             result = await self._get_filtered(
                 f"{endpoint}?{query}pageSize={size}&offset={page}", filters
             )
-            served_size = result.get("pageSize") or size
+            batch = result.get("_embedded", {}).get("elements", [])
+            served_size = result.get("pageSize")
+            if served_size is None:
+                elements, skipped = batch, first_row
+                total = result.get("total", len(batch))
+                break
             if served_size < size:
                 size = served_size
                 elements = []
                 if page != _offset_to_page(first_row, size):
                     page = _offset_to_page(first_row, size)
                     continue
-            batch = result.get("_embedded", {}).get("elements", [])
             elements.extend(batch)
+            skipped = first_row % size
             total = result.get("total", len(elements))
             if not batch or page * size >= min(total, end_row):
                 break
             page += 1
 
-        skipped = first_row % size
         elements = elements[skipped : skipped + end_row - first_row]
         return {
             **result,
