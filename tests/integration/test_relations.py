@@ -135,3 +135,23 @@ async def test_relations_read_correctly_from_both_ends(
     relation_id = stored["_embedded"]["elements"][0]["id"]
     shown = await get_work_package_relation(relation_id)
     assert f"**Meaning**: #{blocker} blocks #{gated}" in shown
+
+
+async def test_relations_are_read_over_more_than_one_page(
+    client: OpenProjectClient,
+    three_wps: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gated, blocker, successor = three_wps.values()
+    for other in (blocker, successor):
+        await client.create_work_package_relation(
+            {"from_id": other, "to_id": gated, "type": "blocks"}
+        )
+    monkeypatch.setattr("src.client._PAGE_SIZE", 1)
+    for output in (
+        await list_work_package_relations(gated),
+        await get_work_package(gated),
+    ):
+        assert f"- blocked by #{blocker}:" in output
+        assert f"- blocked by #{successor}:" in output
+        assert "Incomplete list" not in output

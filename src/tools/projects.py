@@ -8,7 +8,12 @@ from pydantic import Field
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
-from src.utils.formatting import format_error, format_project_list, format_success
+from src.utils.formatting import (
+    format_error,
+    format_incomplete,
+    format_project_list,
+    format_success,
+)
 
 
 @tracked_tool(tags={"read", "projects", "projects-read", "list_projects"})
@@ -34,10 +39,10 @@ async def list_projects(active_only: bool = True, show_hierarchy: bool = False) 
         projects = result.get("_embedded", {}).get("elements", [])
 
         if not show_hierarchy:
-            return format_project_list(projects)
+            return format_project_list(projects) + format_incomplete(result)
 
         # Format with hierarchy
-        return _format_project_hierarchy(projects)
+        return _format_project_hierarchy(projects) + format_incomplete(result)
 
     except Exception as e:
         return format_error(f"Failed to list projects: {e!s}")
@@ -352,6 +357,7 @@ async def get_subprojects(parent_id: int) -> str:
             text += f"   - Status: {'Active' if proj.get('active') else 'Inactive'}\n"
             text += f"   - Public: {'Yes' if proj.get('public') else 'No'}\n"
             text += "\n"
+        text += format_incomplete(result)
 
         return text
 

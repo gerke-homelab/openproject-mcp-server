@@ -2,7 +2,7 @@
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
-from src.utils.formatting import format_error
+from src.utils.formatting import format_error, format_incomplete
 
 
 @tracked_tool(
@@ -58,6 +58,7 @@ async def list_notifications(
                 text += f"  Resource: {resource_link['title']} ({resource_link.get('href', '')})\n"
 
             text += f"  ID: {n.get('id', 'N/A')}\n\n"
+        text += format_incomplete(result)
 
         return text
     except Exception as e:

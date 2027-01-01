@@ -3,13 +3,13 @@
 import re as _re
 from typing import Any
 
-from src.utils.hal import activity_author, link_target
-
 from src.client import ValueNotStoredError
+from src.utils.hal import activity_author, link_target
 
 __all__ = [
     "format_error",
     "format_failure",
+    "format_incomplete",
     "format_news_detail",
     "format_news_list",
     "format_project_list",
@@ -30,6 +30,15 @@ _RELATION_WORDS = {
     "relates": "relates to",
     "required": "required by",
 }
+
+
+def format_incomplete(result: dict[str, Any]) -> str:
+    """Say "showing N of M" if a collection holds fewer elements than its total."""
+    shown = len(result.get("_embedded", {}).get("elements", []))
+    total = result.get("total", shown)
+    if shown >= total:
+        return ""
+    return f"\n⚠️ Incomplete list: showing {shown} of {total}\n"
 
 
 def _relation_words(relation_type: str) -> str:
@@ -237,6 +246,7 @@ def format_work_package_detail(
     relations: list[dict] | None,
     activities: list[dict] | None,
     user_names: dict[str, str] | None = None,
+    relations_note: str = "",
 ) -> str:
     """Format a single work package's full detail for AI consumption.
 
@@ -246,6 +256,7 @@ def format_work_package_detail(
         relations: List of relation dicts, or None if fetch failed (empty list = no relations).
         activities: List of activity dicts, or None if fetch failed (empty list = no activity).
         user_names: Names of activity authors by user ID.
+        relations_note: Text that says that the relations are incomplete.
 
     Returns:
         Formatted markdown string. All sections always present.
@@ -354,6 +365,7 @@ def format_work_package_detail(
     else:
         for rel in relations:
             text += format_relation_for(rel, wp_id)
+        text += relations_note
 
     # --- Activity ---
     text += "\n### Activity\n"

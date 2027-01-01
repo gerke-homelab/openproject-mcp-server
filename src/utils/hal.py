@@ -1,10 +1,16 @@
 """Read the targets of HAL links in OpenProject API v3 responses."""
 
 import asyncio
+import logging
 from collections.abc import Iterable
 from typing import Any, NamedTuple
 
 __all__ = ["LinkTarget", "activity_author", "link_target", "resolve_user_names"]
+
+
+logger = logging.getLogger(__name__)
+
+_PARALLEL_LOOKUPS = 5
 
 
 class LinkTarget(NamedTuple):
@@ -42,8 +48,10 @@ async def resolve_user_names(
     """Map the user IDs of activity authors to names.
 
     Activities link to their user without a title. Names that the work package
-    ``known_from`` already gives are used first; each other user is fetched
-    once. A user that cannot be fetched is absent from the result.
+    ``known_from`` already gives are used first, then one request looks up all
+    others. Users that it does not return (the built-in system users, or all of
+    them if one is not visible) are fetched one by one. A user that cannot be
+    fetched is absent from the result.
     """
     names: dict[str, str] = {}
     for rel in ("author", "assignee", "responsible"):
@@ -52,16 +60,30 @@ async def resolve_user_names(
             names[person.id] = person.title
 
     authors = [link_target(activity, "user") for activity in activities]
-    missing = sorted(
-        {a.id for a in authors if a.id and not a.title and a.id not in names}
-    )
-    users = await asyncio.gather(
-        *(client.get_user(int(user_id)) for user_id in missing),
-        return_exceptions=True,
-    )
-    for user_id, user in zip(missing, users, strict=True):
-        if isinstance(user, dict) and user.get("name"):
-            names[user_id] = user["name"]
+    unnamed = {a.id for a in authors if a.id and not a.title}
+
+    def missing() -> list[str]:
+        return sorted(unnamed - names.keys(), key=int)
+
+    if missing():
+        try:
+            found = await client.get_principals_by_id(missing())
+        except Exception as e:
+            logger.info("Principal lookup refused, reading users one by one: %s", e)
+        else:
+            for principal in found["_embedded"]["elements"]:
+                names[str(principal["id"])] = principal["name"]
+
+    slots = asyncio.Semaphore(_PARALLEL_LOOKUPS)
+
+    async def fetch(user_id: str) -> None:
+        async with slots:
+            try:
+                names[user_id] = (await client.get_user(int(user_id)))["name"]
+            except Exception as e:
+                logger.info("No name for user %s: %s", user_id, e)
+
+    await asyncio.gather(*(fetch(user_id) for user_id in missing()))
     return names
 
 

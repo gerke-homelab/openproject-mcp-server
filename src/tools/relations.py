@@ -9,6 +9,7 @@ from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
 from src.utils.formatting import (
     format_error,
+    format_incomplete,
     format_relation,
     format_relation_for,
     format_success,
@@ -142,6 +143,7 @@ async def list_work_package_relations(work_package_id: int) -> str:
         text += f"Read each line as: #{work_package_id} <relation> <other work package>.\n\n"
         for rel in relations:
             text += format_relation_for(rel, work_package_id)
+        text += format_incomplete(result)
 
         return text
 

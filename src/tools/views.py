@@ -7,7 +7,7 @@ through the Phase C query tools and the web UI.
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
-from src.utils.formatting import format_error
+from src.utils.formatting import format_error, format_incomplete
 
 
 @tracked_tool(tags={"read", "views", "views-read", "list_views"})
@@ -34,6 +34,8 @@ async def list_views() -> str:
             starred = " ⭐" if v.get("starred") else ""
             public = " (public)" if v.get("public") else ""
             text += f"- **{v.get('name', 'Unnamed')}**{starred}{public} (ID: {v.get('id', 'N/A')}, type: {vtype})\n"
+        text += format_incomplete(result)
+
         return text
 
     except Exception as e:

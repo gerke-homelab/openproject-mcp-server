@@ -2,7 +2,7 @@
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from live_shapes import activity
+from live_shapes import activity, collection
 
 
 def _mock_client(responses: dict) -> MagicMock:
@@ -66,7 +66,7 @@ async def test_get_activity_names_the_author():
     mock = _mock_client(
         {
             "get_activity": activity(7, 5, "Fixed the bug."),
-            "get_user": {"id": 5, "name": "Tom Gerke"},
+            "get_principals_by_id": collection({"id": 5, "name": "Tom Gerke"}),
         }
     )
     with patch("src.tools.watchers.get_client", return_value=mock):

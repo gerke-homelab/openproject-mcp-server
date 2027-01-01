@@ -2,7 +2,7 @@
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
-from src.utils.formatting import format_error
+from src.utils.formatting import format_error, format_incomplete
 
 
 @tracked_tool(tags={"read", "groups", "groups-read", "list_groups"})
@@ -25,6 +25,8 @@ async def list_groups() -> str:
             text += (
                 f"- **{group.get('name', 'Unnamed')}** (ID: {group.get('id', 'N/A')})\n"
             )
+        text += format_incomplete(result)
+
         return text
     except Exception as e:
         return format_error(f"Failed to list groups: {e!s}")

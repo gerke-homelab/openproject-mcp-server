@@ -424,14 +424,34 @@ async def test_get_work_package_names_comment_authors():
         mock_client.get_work_package_activities = AsyncMock(
             return_value=_activities_payload()
         )
-        mock_client.get_user = AsyncMock(return_value={"id": 8, "name": "Grace"})
+        mock_client.get_principals_by_id = AsyncMock(
+            return_value=collection({"id": 8, "name": "Grace"})
+        )
         mock_get_client.return_value = mock_client
 
         result = await get_work_package(929)
 
         assert "**Tom Gerke** (2026-06-20)" in result
         assert result.count("**Grace** (2026-06-20)") == 2
-        mock_client.get_user.assert_awaited_once_with(8)
+        mock_client.get_principals_by_id.assert_awaited_once_with(["8"])
+        mock_client.get_user.assert_not_awaited()
+
+
+async def test_get_work_package_says_when_relations_are_incomplete():
+    with patch("src.tools.work_packages.get_client") as mock_get_client:
+        mock_client = AsyncMock()
+        mock_client.get_work_package = AsyncMock(return_value=_wp_payload())
+        mock_client._request = AsyncMock(return_value=_form_payload())
+        mock_client.list_work_package_relations = AsyncMock(
+            return_value={**_relations_payload(), "total": 9}
+        )
+        mock_client.get_work_package_activities = AsyncMock(return_value=collection())
+        mock_get_client.return_value = mock_client
+
+        result = await get_work_package(929)
+
+        relations = result.split("### Relations", 1)[1].split("### Activity", 1)[0]
+        assert "showing 2 of 9" in relations
 
 
 async def test_activity_list_names_authors_and_survives_a_failed_lookup():
@@ -445,6 +465,7 @@ async def test_activity_list_names_authors_and_survives_a_failed_lookup():
         mock_client.get_work_package_activities = AsyncMock(
             return_value=_activities_payload()
         )
+        mock_client.get_principals_by_id = AsyncMock(side_effect=Exception("400"))
         mock_client.get_user = AsyncMock(side_effect=get_user)
         mock_get_client.return_value = mock_client
 

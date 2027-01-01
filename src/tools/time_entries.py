@@ -7,7 +7,7 @@ from pydantic import Field
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
-from src.utils.formatting import format_error, format_success
+from src.utils.formatting import format_error, format_incomplete, format_success
 from src.utils.hal import link_target
 
 
@@ -101,6 +101,7 @@ async def list_time_entries(
             text += "\n"
 
         text += f"**Total Hours**: {total_hours}\n"
+        text += format_incomplete(result)
 
         return text
 

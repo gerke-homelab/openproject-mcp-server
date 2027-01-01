@@ -10,6 +10,7 @@ os.environ.setdefault("OPENPROJECT_API_KEY", "test-key")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import pytest
 from live_shapes import collection, relation
 
 from src.tools.relations import (
@@ -21,6 +22,7 @@ from src.tools.relations import (
     list_work_package_relations,
     update_work_package_relation,
 )
+from src.utils.formatting import format_relation, format_relation_for
 
 
 async def test_list_relations_empty():
@@ -66,6 +68,43 @@ async def test_list_states_each_relation_from_the_queried_side():
         "- required by #16: User (relation #76)",
         "- relates to #17: Peer (relation #77)",
     ]
+
+
+@pytest.mark.parametrize(
+    ("type_", "reverse_type", "from_side", "to_side"),
+    [
+        ("relates", "relates", "relates to", "relates to"),
+        ("duplicates", "duplicated", "duplicates", "duplicated by"),
+        ("duplicated", "duplicates", "duplicated by", "duplicates"),
+        ("blocks", "blocked", "blocks", "blocked by"),
+        ("blocked", "blocks", "blocked by", "blocks"),
+        ("precedes", "follows", "precedes", "follows"),
+        ("follows", "precedes", "follows", "precedes"),
+        ("includes", "partof", "includes", "part of"),
+        ("partof", "includes", "part of", "includes"),
+        ("requires", "required", "requires", "required by"),
+        ("required", "requires", "required by", "requires"),
+    ],
+)
+def test_each_relation_type_reads_correctly_from_both_ends(
+    type_, reverse_type, from_side, to_side
+):
+    rel = relation(70, type_, reverse_type, (10, "A"), (11, "B"))
+    assert format_relation_for(rel, 10) == f"- {from_side} #11: B (relation #70)\n"
+    assert format_relation_for(rel, 11) == f"- {to_side} #10: A (relation #70)\n"
+    assert f"**Meaning**: #10 {from_side} #11\n" in format_relation(rel)
+
+
+async def test_list_says_when_it_is_incomplete():
+    page = collection(relation(71, "blocks", "blocked", (10, "A"), (11, "B")))
+    with patch("src.tools.relations.get_client") as mock_get_client:
+        mock_client = AsyncMock()
+        mock_client.list_work_package_relations = AsyncMock(
+            return_value={**page, "total": 24}
+        )
+        mock_get_client.return_value = mock_client
+        result = await list_work_package_relations(10)
+    assert "showing 1 of 24" in result
 
 
 async def test_create_pairs_ids_and_subjects_from_the_response():

@@ -2,7 +2,7 @@
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
-from src.utils.formatting import format_error, format_failure
+from src.utils.formatting import format_error, format_failure, format_incomplete
 from src.utils.hal import activity_author, resolve_user_names
 
 
@@ -58,6 +58,8 @@ async def list_available_watchers(work_package_id: int) -> str:
         text = f"✅ **Available watchers** ({len(users)}):\n\n"
         for u in users:
             text += f"- **{u.get('name', 'Unknown')}** (ID: {u.get('id', 'N/A')})\n"
+        text += format_incomplete(result)
+
         return text
     except Exception as e:
         return format_error(f"Failed to list available watchers: {e!s}")

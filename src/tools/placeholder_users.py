@@ -7,7 +7,7 @@ but cannot authenticate. They have no email or login — only a name.
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
-from src.utils.formatting import format_error, format_success
+from src.utils.formatting import format_error, format_incomplete, format_success
 
 
 @tracked_tool(
@@ -38,6 +38,8 @@ async def list_placeholder_users() -> str:
         text = f"✅ **Placeholder Users ({len(users)}):**\n\n"
         for u in users:
             text += f"- **{u.get('name', 'Unnamed')}** (ID: {u.get('id', 'N/A')})\n"
+        text += format_incomplete(result)
+
         return text
 
     except Exception as e:

@@ -12,6 +12,7 @@ from src.tools.tool_input import ToolInput
 from src.utils.formatting import (
     format_error,
     format_failure,
+    format_incomplete,
     format_success,
     format_work_package_detail,
     format_work_package_list,
@@ -1140,7 +1141,9 @@ async def get_work_package(work_package_id: int) -> str:
             form = form_result
 
         relations: list[dict[str, Any]] | None = None
+        relations_note = ""
         if isinstance(relations_result, dict):
+            relations_note = format_incomplete(relations_result)
             relations = relations_result.get("_embedded", {}).get("elements", [])
 
         activities: list[dict[str, Any]] | None = None
@@ -1149,7 +1152,9 @@ async def get_work_package(work_package_id: int) -> str:
 
         user_names = await resolve_user_names(client, activities or [], known_from=wp)
 
-        return format_work_package_detail(wp, form, relations, activities, user_names)
+        return format_work_package_detail(
+            wp, form, relations, activities, user_names, relations_note
+        )
 
     except Exception as e:
         return format_error(f"Failed to get work package #{work_package_id}: {e!s}")
@@ -1268,6 +1273,7 @@ async def list_overdue_work_packages(
         # Format response
         text = f"⚠️ **Overdue Work Packages**: {total} task(s) past due date\n\n"
         text += format_work_package_list(work_packages, show_days_overdue=True)
+        text += format_incomplete(result)
 
         return text
 
@@ -1383,6 +1389,7 @@ async def list_work_packages_due_soon(
         # Format response
         text = f"⏰ **Work Packages Due Soon**: {total} task(s) due in next {days} day(s)\n\n"
         text += format_work_package_list(work_packages, show_days_until=True)
+        text += format_incomplete(result)
 
         return text
 

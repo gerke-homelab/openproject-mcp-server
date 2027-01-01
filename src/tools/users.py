@@ -5,7 +5,7 @@ from pydantic import Field
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
-from src.utils.formatting import format_error, format_success
+from src.utils.formatting import format_error, format_incomplete, format_success
 from src.utils.hal import link_target
 
 
@@ -101,6 +101,7 @@ async def list_users(name: str | None = None, status: str | None = None) -> str:
             if user.get("admin"):
                 text += "  ✓ Administrator\n"
             text += "\n"
+        text += format_incomplete(result)
 
         return text
 
@@ -240,6 +241,7 @@ async def list_project_members(project_id: int) -> str:
                 text += f"  Roles: {', '.join(role_names)}\n"
 
             text += "\n"
+        text += format_incomplete(result)
 
         return text
 
@@ -279,6 +281,7 @@ async def list_user_projects(user_id: int) -> str:
                 text += f"  Roles: {', '.join(roles)}\n"
 
             text += "\n"
+        text += format_incomplete(result)
 
         return text
 
@@ -311,6 +314,8 @@ async def list_principals(project_id: int | None = None) -> str:
         for p in principals:
             ptype = p.get("_type", "Unknown")
             text += f"- **{p.get('name', 'Unknown')}** (ID: {p.get('id', 'N/A')}, type: {ptype})\n"
+        text += format_incomplete(result)
+
         return text
 
     except Exception as e:

@@ -10,7 +10,7 @@ from pydantic import Field
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
-from src.utils.formatting import format_error, format_success
+from src.utils.formatting import format_error, format_incomplete, format_success
 
 
 class CreateFileLinksInput(ToolInput):
@@ -149,6 +149,8 @@ async def list_work_package_file_links(work_package_id: int) -> str:
             storage = lnk.get("_links", {}).get("storage", {}).get("title")
             if storage:
                 text += f"  Storage: {storage}\n"
+        text += format_incomplete(result)
+
         return text
 
     except Exception as e:
