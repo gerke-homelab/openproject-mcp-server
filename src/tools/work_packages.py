@@ -9,7 +9,11 @@ from typing import Any, ClassVar
 
 from pydantic import Field, model_validator
 
-from src.client import UnconfirmedWriteError, ValueNotStoredError
+from src.client import (
+    OpenProjectClient,
+    UnconfirmedWriteError,
+    ValueNotStoredError,
+)
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.relation_writes import NewRelation, add_relations
@@ -577,6 +581,52 @@ async def search_work_packages(
         return format_error(f"Failed to search work packages: {e!s}")
 
 
+async def _complete_create(
+    client: OpenProjectClient,
+    result: dict[str, Any],
+    relations: list[NewRelation],
+    not_stored: ValueNotStoredError | None,
+) -> str:
+    """Create the relations of a new work package and describe the result."""
+    wp_id = result["id"]
+    wp_subject = result.get("subject")
+
+    added = await add_relations(client, result, relations)
+    if not_stored:
+        failure = format_failure("create work package", not_stored)
+        return f"{failure}\n\n{added.text}".rstrip()
+
+    if added.is_complete:
+        text = format_success(f"Work package #{wp_id} created successfully!\n\n")
+    else:
+        text = (
+            f"⚠️ Work package #{wp_id} was created. Do not repeat "
+            f"create_work_package; complete only the steps marked ❌.\n\n"
+        )
+    text += f"**Subject**: {wp_subject}\n"
+
+    embedded = result.get("_embedded", {})
+    if "type" in embedded:
+        text += f"**Type**: {embedded['type'].get('name', 'Unknown')}\n"
+    if "status" in embedded:
+        text += f"**Status**: {embedded['status'].get('name', 'Unknown')}\n"
+    if "priority" in embedded:
+        text += f"**Priority**: {embedded['priority'].get('name', 'Unknown')}\n"
+    if "assignee" in embedded:
+        text += f"**Assignee**: {embedded['assignee'].get('name', 'Unassigned')}\n"
+
+    if "parent" in embedded:
+        parent = embedded["parent"]
+        text += f"**Parent**: #{parent.get('id')} {parent.get('subject')}\n"
+
+    if added.work_package.get("startDate"):
+        text += f"**Start Date**: {added.work_package['startDate']}\n"
+    if added.work_package.get("dueDate"):
+        text += f"**Due Date**: {added.work_package['dueDate']}\n"
+
+    return text + added.text
+
+
 @tracked_tool(
     tags={"write", "work-packages", "work-packages-write", "create_work_package"}
 )
@@ -645,44 +695,17 @@ async def create_work_package(input: CreateWorkPackageInput) -> str:
             not_stored = e
             result = e.resource
 
-        wp_id = result.get("id")
-        wp_subject = result.get("subject")
-
-        added = await add_relations(client, result, input.relations or [])
-        if not_stored:
-            failure = format_failure("create work package", not_stored)
-            return f"{failure}\n\n{added.text}".rstrip()
-
-        if added.is_complete:
-            text = format_success(f"Work package #{wp_id} created successfully!\n\n")
-        else:
-            text = (
-                f"⚠️ Work package #{wp_id} was created. Do not repeat "
-                f"create_work_package; complete only the steps marked ❌.\n\n"
+        try:
+            return await _complete_create(
+                client, result, input.relations or [], not_stored
             )
-        text += f"**Subject**: {wp_subject}\n"
-
-        # Add embedded data
-        embedded = result.get("_embedded", {})
-        if "type" in embedded:
-            text += f"**Type**: {embedded['type'].get('name', 'Unknown')}\n"
-        if "status" in embedded:
-            text += f"**Status**: {embedded['status'].get('name', 'Unknown')}\n"
-        if "priority" in embedded:
-            text += f"**Priority**: {embedded['priority'].get('name', 'Unknown')}\n"
-        if "assignee" in embedded:
-            text += f"**Assignee**: {embedded['assignee'].get('name', 'Unassigned')}\n"
-
-        if "parent" in embedded:
-            parent = embedded["parent"]
-            text += f"**Parent**: #{parent.get('id')} {parent.get('subject')}\n"
-
-        if added.work_package.get("startDate"):
-            text += f"**Start Date**: {added.work_package['startDate']}\n"
-        if added.work_package.get("dueDate"):
-            text += f"**Due Date**: {added.work_package['dueDate']}\n"
-
-        return text + added.text
+        except Exception as e:
+            return (
+                f"⚠️ Work package #{result['id']} was created. Do not repeat "
+                f"create_work_package. A later answer from OpenProject was not "
+                f"readable ({type(e).__name__}: {e}). Check the work package and its "
+                f"relations with get_work_package, then add only what is missing."
+            )
 
     except Exception as e:
         text = format_failure("create work package", e)
@@ -745,12 +768,29 @@ async def update_work_package(input: UpdateWorkPackageInput) -> str:
                 f"No fields provided to update{hint if input.comment else ''}"
             )
 
-        # Update work package
         result = await client.update_work_package(input.work_package_id, data)
-
-        # Format success response
         wp_id = result.get("id")
         wp_subject = result.get("subject")
+
+        details = f"**Subject**: {wp_subject}\n"
+        embedded = result.get("_embedded", {})
+        if "type" in embedded:
+            details += f"**Type**: {embedded['type'].get('name', 'Unknown')}\n"
+        if "status" in embedded:
+            details += f"**Status**: {embedded['status'].get('name', 'Unknown')}\n"
+        if "priority" in embedded:
+            details += f"**Priority**: {embedded['priority'].get('name', 'Unknown')}\n"
+        if "assignee" in embedded:
+            details += (
+                f"**Assignee**: {embedded['assignee'].get('name', 'Unassigned')}\n"
+            )
+
+        if result.get("startDate"):
+            details += f"**Start Date**: {result['startDate']}\n"
+        if result.get("dueDate"):
+            details += f"**Due Date**: {result['dueDate']}\n"
+        if result.get("percentageDone") is not None:
+            details += f"**Progress**: {result['percentageDone']}%\n"
 
         comment_line = ""
         text = format_success(f"Work package #{wp_id} updated successfully!\n\n")
@@ -772,27 +812,7 @@ async def update_work_package(input: UpdateWorkPackageInput) -> str:
                     "If it is missing, "
                     f"{_comment_call(input.work_package_id, input.comment)}"
                 )
-        text += f"**Subject**: {wp_subject}\n"
-
-        # Add embedded data
-        embedded = result.get("_embedded", {})
-        if "type" in embedded:
-            text += f"**Type**: {embedded['type'].get('name', 'Unknown')}\n"
-        if "status" in embedded:
-            text += f"**Status**: {embedded['status'].get('name', 'Unknown')}\n"
-        if "priority" in embedded:
-            text += f"**Priority**: {embedded['priority'].get('name', 'Unknown')}\n"
-        if "assignee" in embedded:
-            text += f"**Assignee**: {embedded['assignee'].get('name', 'Unassigned')}\n"
-
-        if result.get("startDate"):
-            text += f"**Start Date**: {result['startDate']}\n"
-        if result.get("dueDate"):
-            text += f"**Due Date**: {result['dueDate']}\n"
-        if result.get("percentageDone") is not None:
-            text += f"**Progress**: {result['percentageDone']}%\n"
-
-        return text + comment_line
+        return text + details + comment_line
 
     except Exception as e:
         text = format_failure("update work package", e)

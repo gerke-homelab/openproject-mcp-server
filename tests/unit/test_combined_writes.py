@@ -393,6 +393,32 @@ async def test_create_answer_without_an_id_is_unknown_and_sends_no_relation(rela
     assert server.requests[-1][0] == CREATE
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"id": 1, "_embedded": None},
+        {"id": 1, "_embedded": []},
+        {"id": 1, "_embedded": {"from": None, "to": None}},
+    ],
+    ids=str,
+)
+async def test_unreadable_relation_answer_keeps_the_id_of_the_new_work_package(answer):
+    server = FakeServer(relation=answer)
+    text = await server.run(
+        create_work_package, _create(relations=[{"type": "blocks", "to_id": 12}])
+    )
+    assert "Work package #42 was created. Do not repeat" in text
+    assert "Failed to create" not in text
+    assert "No relation was created" not in text
+
+
+async def test_unreadable_update_answer_sends_no_comment():
+    server = FakeServer(**{UPDATE: {**WORK_PACKAGE, "_embedded": {"type": None}}})
+    text = await server.run(update_work_package, _update(subject="new", comment="done"))
+    assert "The comment was not added" in text
+    assert COMMENT not in [key for key, _ in server.requests]
+
+
 async def test_precedes_says_that_the_other_dates_can_move_and_names_none():
     def relation(key, data):
         answer = FakeServer.relation(key, data)
