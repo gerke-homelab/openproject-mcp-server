@@ -111,6 +111,7 @@ class ProviderTokenVerifier(JWTVerifier):
 @dataclass(frozen=True)
 class _Refreshed:
     request: RefreshToken
+    scopes: frozenset[str]
     answer: OAuthToken
     until: float
 
@@ -176,7 +177,7 @@ class LoginProxy(OAuthProxy):
         refresh_token: RefreshToken,
         scopes: list[str],
     ) -> OAuthToken:
-        """Refresh a login once, and give parallel requests the same answer.
+        """Refresh a login once, and repeat the answer to parallel equal requests.
 
         Raises:
             TokenVerificationError: the provider did not answer. The client keeps its
@@ -186,7 +187,7 @@ class LoginProxy(OAuthProxy):
         grant = unverified_claims(refresh_token.token).get("grant")
         async with self._get_refresh_lock(str(grant)):
             repeated = self._repeated(client.client_id, refresh_token.token)
-            if repeated is not None and set(scopes) == set(repeated.request.scopes):
+            if repeated is not None and repeated.scopes == set(scopes):
                 return repeated.answer
             try:
                 answer = await super().exchange_refresh_token(
@@ -196,7 +197,10 @@ class LoginProxy(OAuthProxy):
                 logger.warning("A login was not refreshed: %s", type(e).__name__)
                 raise TokenVerificationError(_UNAVAILABLE) from e
             self._refreshed[refresh_token.token] = _Refreshed(
-                refresh_token, answer, time.monotonic() + REPEATED_REFRESH_SECONDS
+                refresh_token,
+                frozenset(scopes),
+                answer,
+                time.monotonic() + REPEATED_REFRESH_SECONDS,
             )
             return answer
 

@@ -3,6 +3,7 @@
 import asyncio
 import re
 import time
+from types import SimpleNamespace
 from urllib.parse import urlencode
 
 import httpx2
@@ -77,14 +78,15 @@ def register(server, redirect_uri):
     )
 
 
-async def refresh(server, http, tokens, client_id):
+async def refresh(server, http, tokens, client_id, **form):
     return await http.post(
         f"{server.url}/token",
         data={
             "grant_type": "refresh_token",
             "refresh_token": tokens.refresh_token,
             "client_id": client_id,
-        },
+        }
+        | form,
     )
 
 
@@ -411,6 +413,23 @@ async def test_parallel_refreshes_of_one_login_all_succeed(server):
         server.idp.refresh_delay = 0.0
     assert [a.status_code for a in answers] == [200] * 6
     assert len({a.json()["refresh_token"] for a in answers}) == 1
+
+
+async def test_parallel_refreshes_share_an_answer_only_for_the_same_scopes(server):
+    tokens, client_id = await logged_in(server, "alice")
+    async with httpx2.AsyncClient() as http:
+        narrow = [
+            await refresh(server, http, tokens, client_id, scope="offline_access")
+            for _ in range(2)
+        ]
+        full = await refresh(server, http, tokens, client_id)
+        narrow_tokens = SimpleNamespace(**narrow[0].json())
+        later = await refresh(server, http, narrow_tokens, client_id)
+    assert [answer.status_code for answer in narrow] == [200, 200]
+    assert narrow[0].json() == narrow[1].json()
+    assert narrow[0].json()["scope"] == "offline_access"
+    assert full.json()["error"] == "invalid_grant"
+    assert later.status_code == 200
 
 
 async def test_a_refresh_by_the_client_and_one_by_the_server_do_not_collide(server):

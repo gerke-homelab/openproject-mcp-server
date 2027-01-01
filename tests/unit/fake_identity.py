@@ -186,6 +186,7 @@ class FakeIdentityProvider:
                 return _json({"error": "invalid_grant"}, 400)
         else:
             user, scope = self._refresh.pop(form.get("refresh_token", ""), ("", ""))
+            scope = form.get("scope", scope)
             self.refreshes_started += 1
             time.sleep(self.refresh_delay)
             if self.is_down:
