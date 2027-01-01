@@ -516,7 +516,7 @@ class OpenProjectClient:
             Exception: If the request fails
         """
         if data:
-            logger.debug(f"Request body: {json.dumps(data, indent=2)}")
+            logger.debug(f"Request fields: {sorted(data)}")
         return await self._send(
             method,
             endpoint,
