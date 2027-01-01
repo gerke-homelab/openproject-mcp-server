@@ -150,7 +150,7 @@ async def test_rate_limited_upload_waits_as_long_as_the_server_asks(server):
 
 @both
 async def test_requests_go_through_the_configured_proxy(server, send):
-    session, _ = server(_Response(200, "{}"))
+    session, _ = server(_Response(200, '{"id": 5}'))
 
     await send(_client(proxy="http://proxy.test:3128"))
 
