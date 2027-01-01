@@ -6,9 +6,9 @@ A local HTTP server plays OpenProject and the real aiohttp client talks to it.
 import asyncio
 import json
 import os
+import re
 import subprocess
 import sys
-import time
 from contextlib import asynccontextmanager
 from unittest.mock import patch
 
@@ -17,11 +17,13 @@ from fastmcp import Client, FastMCP
 
 from src.client import OpenProjectClient, UnconfirmedWriteError
 from src.server import ToolTimeLimit, mcp
-from src.time_limit import time_limit
+from src.time_limit import current_time_limit, time_limit
 from src.utils.sessions import shared_sessions
 
-LIMIT = 0.6
 HANG = "hang"
+HANG_LIMIT = 2
+LONG_LIMIT = 300
+SAFETY = 25
 
 
 @asynccontextmanager
@@ -70,6 +72,35 @@ async def openproject(answer):
             writer.close()
 
 
+@asynccontextmanager
+async def host_without_tls_answer():
+    """Accept connections and never answer the TLS handshake."""
+    connections = []
+
+    async def accept_and_hang(reader, writer):
+        connections.append(writer)
+
+    server = await asyncio.start_server(accept_and_hang, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        yield (
+            OpenProjectClient(base_url=f"https://127.0.0.1:{port}", api_key="k"),
+            connections,
+        )
+    finally:
+        server.close()
+        for writer in connections:
+            writer.transport.abort()
+
+
+async def failure_of(client, method, path, seconds):
+    """Return the error of a request in a call that has ``seconds`` left."""
+    with time_limit(seconds), pytest.raises(Exception) as error:
+        await asyncio.wait_for(client._request(method, path), SAFETY)
+    assert not isinstance(error.value, asyncio.TimeoutError)
+    return error.value
+
+
 @pytest.fixture(autouse=True)
 def short_backoff(monkeypatch):
     monkeypatch.setattr(OpenProjectClient, "_BACKOFF_BASE", 0.05)
@@ -77,75 +108,209 @@ def short_backoff(monkeypatch):
 
 async def test_read_that_hangs_ends_at_the_limit_and_says_what_to_do():
     async with openproject(lambda method, path: HANG) as (client, _requests):
-        start = time.monotonic()
-        with (
-            time_limit(LIMIT),
-            pytest.raises(Exception, match=r"time limit of 0\.6 s") as error,
-        ):
-            await client._request("GET", "/items")
-    assert time.monotonic() - start < LIMIT + 0.5
-    assert "/api/v3/items" in str(error.value)
-    assert "OPENPROJECT_MCP_TOOL_TIMEOUT" in str(error.value)
+        text = str(await failure_of(client, "GET", "/items", HANG_LIMIT))
+    assert "/api/v3/items: no complete answer in" in text
+    assert "time limit of 2 s for one tool call is used up" in text
+    assert "OPENPROJECT_MCP_TOOL_TIMEOUT" in text
+
+
+async def test_read_that_hangs_once_is_sent_again_in_the_same_call():
+    answers = [HANG, {"id": 1}]
+    async with openproject(lambda method, path: answers.pop(0)) as (client, requests):
+        with time_limit(5):
+            result = await asyncio.wait_for(client._request("GET", "/items/1"), SAFETY)
+    assert result == {"id": 1}
+    assert requests == ["GET /items/1"] * 2
 
 
 @pytest.mark.parametrize("method", ["POST", "PATCH", "DELETE"])
-async def test_write_that_hangs_at_the_limit_is_reported_unconfirmed(method):
+async def test_write_that_hangs_at_the_limit_is_reported_unconfirmed(
+    method, monkeypatch
+):
+    monkeypatch.setattr(OpenProjectClient, "MIN_WRITE_TIME", 0)
     async with openproject(lambda method, path: HANG) as (client, requests):
-        with (
-            time_limit(LIMIT),
-            pytest.raises(
-                UnconfirmedWriteError, match=r"(?s)before you repeat.*time limit"
-            ),
-        ):
-            await client._request(method, "/items/1")
+        error = await failure_of(client, method, "/items/1", HANG_LIMIT)
+    assert isinstance(error, UnconfirmedWriteError)
+    assert re.search(r"(?s)before you repeat.*time limit of 2 s", str(error))
     assert requests == [f"{method} /items/1"]
 
 
-@pytest.mark.parametrize("method", ["GET", "PATCH"])
-async def test_no_request_is_sent_after_the_limit(method):
+async def test_no_read_is_sent_after_the_limit():
     async with openproject(lambda method, path: {"id": 1}) as (client, requests):
-        with time_limit(0.01):
-            await asyncio.sleep(0.02)
-            with pytest.raises(Exception, match="time limit") as error:
-                await client._request(method, "/items/1")
+        error = await failure_of(client, "GET", "/items/1", 0)
     assert requests == []
+    assert "time limit" in str(error)
+
+
+@pytest.mark.parametrize("method", ["POST", "PATCH", "DELETE"])
+async def test_write_does_not_start_with_too_little_time_for_its_answer(method):
+    answers = [(503, ""), {"id": 1}]
+    too_short = OpenProjectClient.MIN_WRITE_TIME - 0.1
+    async with openproject(lambda method, path: answers.pop(0)) as (client, requests):
+        with time_limit(too_short), pytest.raises(Exception) as error:
+            await client._request("POST", "/items/form")
+            await client._request(method, "/items/1")
+    assert requests == ["POST /items/form"] * 2
     assert not isinstance(error.value, UnconfirmedWriteError)
-    assert ("Nothing was written" in str(error.value)) == (method == "PATCH")
+    text = str(error.value)
+    assert f"{method} {client.base_url}/api/v3/items/1 was not sent" in text
+    assert "Nothing was written" in text
+    assert "API Error 503" in text
+    assert "OPENPROJECT_MCP_TOOL_TIMEOUT" in text
 
 
-async def test_wait_that_does_not_fit_in_the_limit_fails_at_once():
-    answer = (429, "Retry-After: 20\r\n")
+@pytest.mark.parametrize("method", ["GET", "PATCH"])
+async def test_wait_that_does_not_fit_fails_at_once_and_names_the_wait(method):
+    answer = (429, "Retry-After: 29\r\n")
     async with openproject(lambda method, path: answer) as (client, requests):
-        start = time.monotonic()
-        with time_limit(5), pytest.raises(Exception, match=r"429[\s\S]*time limit"):
-            await client._request("GET", "/items")
-    assert time.monotonic() - start < 2
-    assert len(requests) == 1
+        text = str(await failure_of(client, method, "/items", 28))
+    assert requests == [f"{method} /items"]
+    assert "API Error 429" in text
+    assert "asks to wait 29 s" in text
+    assert "time limit of 28 s" in text
+    assert ("Nothing was written" in text) == (method == "PATCH")
+
+
+async def test_write_is_not_sent_again_if_the_wait_leaves_too_little_time():
+    answer = (429, "Retry-After: 26\r\n")
+    async with openproject(lambda method, path: answer) as (client, requests):
+        text = str(await failure_of(client, "POST", "/items", 30))
+    assert requests == ["POST /items"]
+    assert "asks to wait 26 s" in text
+    assert "Nothing was written" in text
+
+
+@pytest.mark.parametrize(
+    ("send", "expected"),
+    [
+        (lambda c: c._request("GET", "/x"), 180),
+        (lambda c: c._request("POST", "/x", {}), 300),
+        (lambda c: c.upload_attachment("projects", 1, b"data", "a.txt"), 300),
+    ],
+    ids=["read", "write", "upload"],
+)
+async def test_one_request_may_use_a_raised_limit(send, expected, monkeypatch):
+    timeouts = []
+
+    async def record(session, method, url, **kwargs):
+        timeouts.append(kwargs["timeout"].total)
+        raise RuntimeError("recorded")
+
+    monkeypatch.setattr("aiohttp.ClientSession._request", record)
+    client = OpenProjectClient(base_url="http://op.test", api_key="k")
+    with time_limit(LONG_LIMIT), pytest.raises(RuntimeError, match="recorded"):
+        await send(client)
+    assert timeouts == [pytest.approx(expected, abs=SAFETY)]
+
+
+async def test_error_names_the_limit_of_one_attempt_if_that_was_hit(monkeypatch):
+    monkeypatch.setattr(OpenProjectClient, "_MAX_RETRIES", 1)
+    async with openproject(lambda method, path: HANG) as (client, _requests):
+        text = str(await failure_of(client, "GET", "/items", HANG_LIMIT))
+    assert "60% of OPENPROJECT_MCP_TOOL_TIMEOUT" in text
+    assert "used up" not in text
+
+
+async def test_time_in_an_error_is_never_zero_seconds():
+    async with openproject(lambda method, path: HANG) as (client, _requests):
+        text = str(await failure_of(client, "GET", "/items", 0.4))
+    assert "in less than 1 s" in text
+    assert not re.search(r"\b0 s", text)
+
+
+async def test_connection_that_hangs_ends_before_the_read_timeout(monkeypatch):
+    monkeypatch.setattr(OpenProjectClient, "_CONNECT_TIMEOUT", 0.1)
+    async with host_without_tls_answer() as (client, connections):
+        text = str(await failure_of(client, "POST", "/items", LONG_LIMIT))
+    assert re.search(r"(?s)no connection.*OPENPROJECT_URL.*Nothing was written", text)
+    assert len(connections) == OpenProjectClient._MAX_RETRIES
+
+
+async def test_connection_that_hangs_until_the_limit_is_named_as_connection():
+    shorter_than_the_connection_limit = 1
+    async with host_without_tls_answer() as (client, _connections):
+        text = str(
+            await failure_of(client, "GET", "/items", shorter_than_the_connection_limit)
+        )
+    assert "no connection" in text
+    assert "no complete answer" not in text
+    assert "time limit of 1 s" in text
 
 
 async def test_requests_of_one_call_share_the_limit():
     server = FastMCP("test")
-    server.add_middleware(ToolTimeLimit(LIMIT))
+    server.add_middleware(ToolTimeLimit(LONG_LIMIT))
 
-    async with openproject(lambda method, path: HANG) as (client, requests):
+    async def end_in_a_request():
+        return current_time_limit().end
 
-        @server.tool
-        async def three_requests() -> str:
-            for _ in range(2):
-                with pytest.raises(Exception, match="time limit"):
-                    await client._request("GET", "/items")
-            results = await asyncio.gather(
-                client._request("GET", "/items"), return_exceptions=True
-            )
-            return str(results[0])
+    @server.tool
+    async def ends() -> list[float]:
+        own = await end_in_a_request()
+        return [own, *await asyncio.gather(end_in_a_request(), end_in_a_request())]
 
-        async with Client(server) as caller:
-            for _ in range(2):
-                start = time.monotonic()
-                result = await caller.call_tool("three_requests")
-                assert time.monotonic() - start < LIMIT + 0.5
-                assert "time limit" in result.content[0].text
-    assert requests == ["GET /items"] * 2
+    async with Client(server) as caller:
+        first = (await caller.call_tool("ends")).data
+        second = (await caller.call_tool("ends")).data
+    assert len(set(first)) == 1
+    assert len(set(second)) == 1
+    assert second[0] > first[0]
+
+
+async def test_concurrent_calls_keep_their_own_limits():
+    server = FastMCP("test")
+    server.add_middleware(ToolTimeLimit(LONG_LIMIT))
+    started = {"first": asyncio.Event(), "second": asyncio.Event()}
+    ends = {}
+
+    @server.tool
+    async def call(name: str, other: str) -> None:
+        at_start = current_time_limit().end
+        started[name].set()
+        await started[other].wait()
+        ends[name] = (at_start, current_time_limit().end)
+
+    async def both_calls(caller):
+        first = asyncio.create_task(
+            caller.call_tool("call", {"name": "first", "other": "second"})
+        )
+        await started["first"].wait()
+        await caller.call_tool("call", {"name": "second", "other": "first"})
+        await first
+
+    async with Client(server) as caller:
+        await asyncio.wait_for(both_calls(caller), SAFETY)
+    assert ends["first"][0] == ends["first"][1]
+    assert ends["second"][0] == ends["second"][1]
+    assert ends["first"][0] < ends["second"][0]
+
+
+async def test_tool_that_a_tool_calls_keeps_the_limit_of_the_outer_call():
+    server = FastMCP("test")
+    server.add_middleware(ToolTimeLimit(LONG_LIMIT))
+    ends = []
+
+    @server.tool
+    async def inner() -> None:
+        ends.append(current_time_limit().end)
+
+    @server.tool
+    async def outer() -> None:
+        ends.append(current_time_limit().end)
+        await server.call_tool("inner", {})
+
+    async with Client(server) as caller:
+        await caller.call_tool("outer")
+    assert len(ends) == 2
+    assert ends[0] == ends[1]
+
+
+def test_inner_limit_that_ends_earlier_applies_only_inside():
+    with time_limit(LONG_LIMIT):
+        outer = current_time_limit()
+        with time_limit(1):
+            assert current_time_limit().seconds == 1
+        assert current_time_limit() is outer
 
 
 async def test_work_package_is_returned_when_only_its_activities_hang():
@@ -158,35 +323,17 @@ async def test_work_package_is_returned_when_only_its_activities_hang():
     async with openproject(answer) as (client, _requests):
         with (
             patch("src.tools.work_packages.get_client", return_value=client),
-            patch.object(limits[0], "seconds", LIMIT),
+            patch.object(limits[0], "seconds", 5),
         ):
             async with Client(mcp) as caller:
-                result = await caller.call_tool(
-                    "get_work_package", {"work_package_id": 7}
+                result = await asyncio.wait_for(
+                    caller.call_tool("get_work_package", {"work_package_id": 7}), SAFETY
                 )
-    assert "kept" in result.content[0].text
-
-
-async def test_connection_that_hangs_ends_before_the_read_timeout(monkeypatch):
-    monkeypatch.setattr(OpenProjectClient, "_CONNECT_TIMEOUT", 0.1)
-    connections = []
-
-    async def accept_and_hang(reader, writer):
-        connections.append(writer)
-
-    server = await asyncio.start_server(accept_and_hang, "127.0.0.1", 0)
-    port = server.sockets[0].getsockname()[1]
-    client = OpenProjectClient(base_url=f"https://127.0.0.1:{port}", api_key="k")
-    start = time.monotonic()
-    with pytest.raises(
-        Exception, match=r"no connection[\s\S]*OPENPROJECT_URL[\s\S]*Nothing was"
-    ):
-        await client._request("POST", "/items")
-    assert time.monotonic() - start < 3
-    assert len(connections) == OpenProjectClient._MAX_RETRIES
-    server.close()
-    for writer in connections:
-        writer.transport.abort()
+    text = result.content[0].text
+    assert "kept" in text
+    activity = text.partition("### Activity")[2]
+    assert "Cause: Timeout accessing" in activity
+    assert "/work_packages/7/activities: no complete answer" in activity
 
 
 async def test_wait_for_a_place_in_the_pool_is_no_connection_time(monkeypatch):
@@ -224,7 +371,7 @@ def test_default_limit_is_below_the_60_s_of_common_clients():
     assert 30 < limit < 60
 
 
-@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "soon"])
+@pytest.mark.parametrize("value", ["0", "-1", "9", "nan", "inf", "soon"])
 def test_invalid_limit_stops_the_start_with_the_name_of_the_setting(value):
     result = _limit_of_new_server(value)
     assert result.returncode != 0

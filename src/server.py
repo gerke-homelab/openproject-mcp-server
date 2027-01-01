@@ -18,7 +18,7 @@ from src.client import OpenProjectClient, without_credentials
 from src.config import load_http_settings
 from src.limits import MCP_BODY_BYTES, RequestGuard
 from src.log_format import FORMAT, LineFormatter
-from src.time_limit import time_limit
+from src.time_limit import DEFAULT_SECONDS, SETTING, time_limit
 
 if TYPE_CHECKING:
     from src.remote import RemoteAccess
@@ -43,8 +43,8 @@ def _parse_tags(env_var: str) -> set[str] | None:
     return {t.strip() for t in val.split(",") if t.strip()}
 
 
-def _parse_seconds(env_var: str, default: float) -> float:
-    """Parse a positive number of seconds from an env var."""
+def _parse_seconds(env_var: str, default: float, minimum: float) -> float:
+    """Parse a number of seconds from an env var."""
     val = os.getenv(env_var, "").strip()
     if not val:
         return default
@@ -52,15 +52,15 @@ def _parse_seconds(env_var: str, default: float) -> float:
         seconds = float(val)
     except ValueError:
         seconds = math.nan
-    if not (math.isfinite(seconds) and seconds > 0):
-        raise ValueError(f"{env_var} must be a positive number of seconds, not {val!r}")
+    if not (math.isfinite(seconds) and seconds >= minimum):
+        raise ValueError(
+            f"{env_var} must be a number of seconds, at least {minimum:g}, not {val!r}"
+        )
     return seconds
 
 
 class ToolTimeLimit(Middleware):
     """Give each tool call one time limit, which the API client enforces."""
-
-    DEFAULT_SECONDS = 50.0
 
     def __init__(self, seconds: float):
         self.seconds = seconds
@@ -92,7 +92,9 @@ _http = load_http_settings(os.environ)
 mcp = OpenProjectMCP(name="openproject-mcp")
 mcp.add_middleware(
     ToolTimeLimit(
-        _parse_seconds("OPENPROJECT_MCP_TOOL_TIMEOUT", ToolTimeLimit.DEFAULT_SECONDS)
+        _parse_seconds(
+            SETTING, DEFAULT_SECONDS, minimum=2 * OpenProjectClient.MIN_WRITE_TIME
+        )
     )
 )
 

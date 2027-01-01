@@ -12,6 +12,7 @@ import math
 import os
 import re
 import ssl
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
@@ -24,7 +25,7 @@ from urllib.parse import quote, urljoin, urlsplit
 import aiohttp
 import truststore
 
-from src.time_limit import current_time_limit
+from src.time_limit import SETTING, TimeLimit, current_time_limit, describe_seconds
 from src.utils.concurrency import wait_before_repeat
 from src.utils.id_filters import ID_LIST_SHAPE
 from src.utils.list_fields import read_list_page
@@ -510,8 +511,9 @@ class OpenProjectClient:
     _BACKOFF_BASE: ClassVar[float] = 1.0
     _MAX_RETRY_AFTER: ClassVar[float] = 30.0
     _CONNECT_TIMEOUT: ClassVar[float] = 5.0
-    _TIMEOUT_SECONDS: ClassVar[float] = 30.0
-    _UPLOAD_TIMEOUT: ClassVar[float] = 60.0
+    _READ_SHARE: ClassVar[float] = 0.6
+    MIN_WRITE_TIME: ClassVar[float] = 5.0
+    _UPLOAD_SECONDS: ClassVar[float] = 60.0
     _MAX_CONNECTIONS: ClassVar[int] = 5
     _MAX_IDLE_SECONDS: ClassVar[float] = 2.0
 
@@ -596,6 +598,12 @@ class OpenProjectClient:
             "Authorization": f"Bearer {await self._bearer_token()}",
         }
 
+    @staticmethod
+    def _requested_wait(headers: Any | None) -> float | None:
+        """Return the seconds of a valid ``Retry-After`` header."""
+        retry_after = headers.get("Retry-After") if headers is not None else None
+        return _retry_after_seconds(retry_after) if retry_after else None
+
     @classmethod
     def _retry_delay(cls, attempt: int, headers: Any | None) -> float:
         """Compute the backoff delay for a retry attempt (0-indexed).
@@ -603,8 +611,7 @@ class OpenProjectClient:
         A valid ``Retry-After`` header (seconds or an HTTP date) wins over the
         exponential backoff of ``_BACKOFF_BASE * 2**attempt``.
         """
-        retry_after = headers.get("Retry-After") if headers is not None else None
-        seconds = _retry_after_seconds(retry_after) if retry_after else None
+        seconds = cls._requested_wait(headers)
         if seconds is not None:
             return seconds
         backoff: float = cls._BACKOFF_BASE * (2**attempt)
@@ -657,7 +664,6 @@ class OpenProjectClient:
         return await self._send(
             method,
             endpoint,
-            self._TIMEOUT_SECONDS,
             lambda headers: {"headers": headers, "json": data},
         )
 
@@ -665,8 +671,8 @@ class OpenProjectClient:
         self,
         method: str,
         endpoint: str,
-        attempt_seconds: float,
         build_content: Callable[[dict[str, str]], dict[str, Any]],
+        limit: TimeLimit | None = None,
     ) -> dict:
         """Send a request, and send it again only if that cannot repeat a write.
 
@@ -681,16 +687,19 @@ class OpenProjectClient:
         method follows a 307 or 308 on the same origin: OpenProject answers so for
         an endpoint that moved, before it does anything.
 
-        In a tool call, all attempts and waits together end at its time limit.
-        The connection (DNS, TCP and TLS) has a shorter limit, because its time
-        does not depend on the work that OpenProject does.
+        All attempts and waits together end at the time limit of the tool call. A
+        write can use all the time that is left, but it starts only if there is
+        enough time for a normal answer. A read that gets no answer is stopped
+        earlier, so that there is time to send it again. The connection (DNS, TCP
+        and TLS) has a shorter limit, because its time does not depend on the work
+        that OpenProject does.
 
         Args:
             method: HTTP method
             endpoint: API endpoint path
-            attempt_seconds: Time limit for one attempt
             build_content: Takes the headers of the client, and returns the headers and
                 body arguments for one attempt
+            limit: Time limit of the request in place of that of the tool call
 
         Raises:
             OpenProjectAPIError: If OpenProject refused the request
@@ -701,7 +710,8 @@ class OpenProjectClient:
         is_write = method != "GET" and not endpoint.endswith("/form")
         safe_url = self._without_credentials(url)
         logger.debug(f"API Request: {method} {safe_url}")
-        limit = current_time_limit()
+        limit = limit or current_time_limit()
+        min_seconds = self.MIN_WRITE_TIME if is_write else 0.0
         request_headers = await self._request_headers()
 
         async with (
@@ -711,16 +721,15 @@ class OpenProjectClient:
         ) as session:
             attempt = 0
             while True:
-                seconds = attempt_seconds
-                if limit is not None:
-                    seconds = min(seconds, limit.remaining())
-                    if seconds <= 0:
-                        unchanged = " Nothing was written." if is_write else ""
-                        raise Exception(
-                            f"No time was left to send {method} {safe_url}."
-                            f"{unchanged}\n\n{limit}"
-                        )
-                delivery = _Delivery(min(seconds, self._CONNECT_TIMEOUT))
+                start = time.monotonic()
+                seconds = limit.remaining()
+                if seconds <= min_seconds:
+                    raise self._too_late(method, safe_url, is_write, limit)
+                read_seconds = self._READ_SHARE * limit.seconds
+                is_shortened = not is_write and read_seconds < seconds
+                if is_shortened:
+                    seconds = read_seconds
+                delivery = _Delivery(min(self._CONNECT_TIMEOUT, seconds - min_seconds))
                 headers = None
                 body = None
                 request_params: dict[str, Any] = {
@@ -756,19 +765,27 @@ class OpenProjectClient:
                             )
                         body = (await response.read()).decode(errors="replace")
                         logger.debug(f"Response status: {response.status}")
-                except (TimeoutError, aiohttp.ClientError) as e:
-                    label = (
-                        "Timeout" if isinstance(e, TimeoutError) else "Network error"
-                    )
-                    if delivery.is_connecting and isinstance(e, TimeoutError):
-                        cause = (
-                            f"no connection (DNS, TCP and TLS) in "
-                            f"{delivery.connect_seconds:.0f} s. Check the "
-                            f"network, the VPN or proxy, and OPENPROJECT_URL"
+                except (aiohttp.ClientError, TimeoutError) as e:
+                    took = describe_seconds(time.monotonic() - start)
+                    if not isinstance(e, TimeoutError):
+                        failure = (
+                            f"Network error accessing {safe_url}: "
+                            f"{self._without_credentials(str(e))}"
                         )
+                    elif not delivery.is_connecting:
+                        failure = f"Timeout accessing {safe_url}: no complete answer in {took}"
+                        if is_shortened:
+                            failure += (
+                                f", the limit for one attempt to read "
+                                f"({self._READ_SHARE:.0%} of {SETTING})"
+                            )
                     else:
-                        cause = str(e) or f"no complete answer in {seconds:.0f} s"
-                    failure = f"{label} accessing {safe_url}: {self._without_credentials(cause)}"
+                        took = describe_seconds(delivery.connect_seconds)
+                        failure = (
+                            f"Timeout accessing {safe_url}: no connection (DNS, TCP and "
+                            f"TLS) in {took}. Check the network, the VPN or proxy, and "
+                            f"OPENPROJECT_URL"
+                        )
                 else:
                     if response.status < 400:
                         return self._parse_body(method, response.status, body, is_write)
@@ -777,8 +794,8 @@ class OpenProjectClient:
                 status = delivery.status
                 is_refused = status is not None and 400 <= status < 500
                 if is_write and delivery.reached_server and not is_refused:
-                    if limit is not None and limit.remaining() <= 0:
-                        failure += f"\n\n{limit}"
+                    if limit.remaining() <= 0:
+                        failure += f"\n\n{limit.explain()}"
                     raise self._unconfirmed(method, status, failure)
                 if body is not None and status is not None:
                     failure = self._format_error_message(status, body)
@@ -793,25 +810,46 @@ class OpenProjectClient:
                     raise OpenProjectAPIError(failure, body or "", status)
                 if is_write and not delivery.reached_server:
                     failure += "\n\nThe request was not sent. Nothing was written."
+                elif is_write:
+                    failure += "\n\nNothing was written."
 
                 delay = self._retry_delay(attempt, headers)
-                if delay > self._MAX_RETRY_AFTER:
-                    raise Exception(
-                        f"{failure}\n\nThe server asks to wait {delay:.0f} s before "
+                if self._requested_wait(headers):
+                    failure += (
+                        f"\n\nThe server asks to wait {describe_seconds(delay)} before "
                         f"the next request."
                     )
+                limit.last_failure = failure
+                if delay > self._MAX_RETRY_AFTER:
+                    raise Exception(failure)
                 attempt += 1
                 if attempt == self._MAX_RETRIES:
                     logger.error(f"{method} {safe_url} failed: {failure}")
                     raise Exception(failure)
-                if limit is not None and delay >= limit.remaining():
+                if delay + min_seconds >= limit.remaining():
                     logger.error(f"{method} {safe_url} reached the limit: {failure}")
-                    raise Exception(f"{failure}\n\n{limit}")
+                    raise Exception(f"{failure}\n\n{limit.explain()}")
                 logger.warning(
                     f"{method} {safe_url}: {failure}; "
                     f"retry {attempt}/{self._MAX_RETRIES - 1} in {delay:.1f}s"
                 )
                 await wait_before_repeat(delay)
+
+    def _too_late(
+        self, method: str, safe_url: str, is_write: bool, limit: TimeLimit
+    ) -> Exception:
+        """Build the error for a request that the time limit leaves no time for."""
+        text = f"{method} {safe_url} was not sent."
+        if is_write:
+            text += (
+                f" Nothing was written. A write starts only if at least "
+                f"{self.MIN_WRITE_TIME:g} s are left, because a write that is cut "
+                f"off has an unknown result."
+            )
+        cause = limit.last_failure or "The requests before it took too long."
+        return Exception(
+            f"{text}\n\nEarlier in this call: {cause}\n\n{limit.explain()}"
+        )
 
     def _redirected(
         self,
@@ -2301,6 +2339,8 @@ class OpenProjectClient:
         OpenProject v3 attachment upload requires a two-part multipart body:
           - 'metadata': JSON part with {"fileName": "...", "contentType": "..."}
           - 'file': binary part with the actual file bytes
+
+        An upload has at least 60 s, also if less is left of the tool call.
         """
 
         def build_content(headers: dict[str, str]) -> dict[str, Any]:
@@ -2320,7 +2360,10 @@ class OpenProjectClient:
             }
             return {"headers": headers, "data": form}
 
-        return await self._send("POST", endpoint, self._UPLOAD_TIMEOUT, build_content)
+        limit = current_time_limit()
+        if limit.remaining() < self._UPLOAD_SECONDS:
+            limit = TimeLimit(self._UPLOAD_SECONDS, "one upload")
+        return await self._send("POST", endpoint, build_content, limit)
 
     _ATTACHMENT_CONTAINERS: ClassVar[frozenset[str]] = frozenset(
         {"work_packages", "wiki_pages", "projects"}
