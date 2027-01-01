@@ -237,38 +237,49 @@ async def test_connection_that_hangs_until_the_limit_is_named_as_connection():
     assert "time limit of 1 s" in text
 
 
-async def test_requests_of_one_call_share_the_limit():
+def _server_with_limit():
     server = FastMCP("test")
     server.add_middleware(ToolTimeLimit(LONG_LIMIT))
+    return server
 
-    async def end_in_a_request():
-        return current_time_limit().end
+
+async def test_requests_of_one_call_share_the_limit():
+    server = _server_with_limit()
+    calls = []
+
+    async def limit_in_a_request():
+        return current_time_limit()
 
     @server.tool
-    async def ends() -> list[float]:
-        own = await end_in_a_request()
-        return [own, *await asyncio.gather(end_in_a_request(), end_in_a_request())]
+    async def call() -> None:
+        calls.append(
+            [
+                await limit_in_a_request(),
+                *await asyncio.gather(limit_in_a_request(), limit_in_a_request()),
+            ]
+        )
 
     async with Client(server) as caller:
-        first = (await caller.call_tool("ends")).data
-        second = (await caller.call_tool("ends")).data
-    assert len(set(first)) == 1
-    assert len(set(second)) == 1
-    assert second[0] > first[0]
+        await caller.call_tool("call")
+        await caller.call_tool("call")
+    first, second = calls
+    assert all(limit is first[0] for limit in first)
+    assert all(limit is second[0] for limit in second)
+    assert first[0] is not second[0]
 
 
 async def test_concurrent_calls_keep_their_own_limits():
-    server = FastMCP("test")
-    server.add_middleware(ToolTimeLimit(LONG_LIMIT))
+    server = _server_with_limit()
     started = {"first": asyncio.Event(), "second": asyncio.Event()}
-    ends = {}
+    at_start = {}
+    later = {}
 
     @server.tool
     async def call(name: str, other: str) -> None:
-        at_start = current_time_limit().end
+        at_start[name] = current_time_limit()
         started[name].set()
         await started[other].wait()
-        ends[name] = (at_start, current_time_limit().end)
+        later[name] = current_time_limit()
 
     async def both_calls(caller):
         first = asyncio.create_task(
@@ -280,29 +291,28 @@ async def test_concurrent_calls_keep_their_own_limits():
 
     async with Client(server) as caller:
         await asyncio.wait_for(both_calls(caller), SAFETY)
-    assert ends["first"][0] == ends["first"][1]
-    assert ends["second"][0] == ends["second"][1]
-    assert ends["first"][0] < ends["second"][0]
+    assert later["first"] is at_start["first"]
+    assert later["second"] is at_start["second"]
+    assert at_start["first"] is not at_start["second"]
 
 
 async def test_tool_that_a_tool_calls_keeps_the_limit_of_the_outer_call():
-    server = FastMCP("test")
-    server.add_middleware(ToolTimeLimit(LONG_LIMIT))
-    ends = []
+    server = _server_with_limit()
+    limits = []
 
     @server.tool
     async def inner() -> None:
-        ends.append(current_time_limit().end)
+        limits.append(current_time_limit())
 
     @server.tool
     async def outer() -> None:
-        ends.append(current_time_limit().end)
+        limits.append(current_time_limit())
         await server.call_tool("inner", {})
 
     async with Client(server) as caller:
         await caller.call_tool("outer")
-    assert len(ends) == 2
-    assert ends[0] == ends[1]
+    assert len(limits) == 2
+    assert limits[0] is limits[1]
 
 
 def test_inner_limit_that_ends_earlier_applies_only_inside():
