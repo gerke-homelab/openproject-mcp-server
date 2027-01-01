@@ -371,11 +371,17 @@ def format_work_package_list(
     return text
 
 
+def _unavailable(error: Exception) -> str:
+    """Say that a section is missing and why, in one line."""
+    cause = (str(error) or type(error).__name__).splitlines()[0][:300]
+    return f"_Unavailable (fetch error)._ Cause: {cause}\n"
+
+
 def format_work_package_detail(
     wp: dict,
-    schema: dict | None,
+    schema: dict | Exception,
     relations: list[dict] | None,
-    activities: list[dict] | None,
+    activities: list[dict] | Exception,
     user_names: dict[str, str] | None = None,
     relations_note: str = "",
     all_comments: bool = False,
@@ -384,9 +390,9 @@ def format_work_package_detail(
 
     Args:
         wp: Raw WP API dict.
-        schema: Work package schema that names the custom fields, or None if fetch failed.
-        relations: List of relation dicts, or None if fetch failed (empty list = no relations).
-        activities: List of activity dicts, or None if fetch failed (empty list = no activity).
+        schema: Work package schema that names the custom fields, or the error of a failed fetch.
+        relations: List of relation dicts, or None if the answer had none (empty list = no relations).
+        activities: List of activity dicts, or the error of a failed fetch (empty list = no activity).
         user_names: Names of activity authors by user ID.
         relations_note: Text that says that the relations are incomplete.
         all_comments: Show every comment in full, without a limit.
@@ -466,8 +472,8 @@ def format_work_package_detail(
 
     # --- Custom Fields ---
     text += "\n### Custom Fields\n"
-    if schema is None:
-        text += "_Unavailable (fetch error)._\n"
+    if isinstance(schema, Exception):
+        text += _unavailable(schema)
     else:
         cf_keys = [k for k in wp if _CUSTOM_FIELD_RE.match(k)]
         if not cf_keys:
@@ -501,8 +507,8 @@ def format_work_package_detail(
 
     # --- Activity ---
     text += "\n### Activity\n"
-    if activities is None:
-        text += "_Unavailable (fetch error)._\n"
+    if isinstance(activities, Exception):
+        text += _unavailable(activities)
     else:
         text += _format_comment_history(activities, user_names or {}, all_comments)
 

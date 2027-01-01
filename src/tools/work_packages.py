@@ -1067,13 +1067,13 @@ async def list_work_package_activities(work_package_id: int) -> str:
 
 async def _optional(
     request: Callable[..., Awaitable[dict[str, Any]]], *args: Any
-) -> dict[str, Any] | None:
-    """Return the answer to ``request(*args)``, or None if it fails."""
+) -> dict[str, Any] | Exception:
+    """Return the answer to ``request(*args)``, or the error if it fails."""
     try:
         return await request(*args)
     except Exception as e:
         logger.info("Part of a work package is not available: %s", e)
-        return None
+        return e
 
 
 async def _read_schema(client: Any, wp: dict[str, Any]) -> dict[str, Any]:
@@ -1110,7 +1110,7 @@ async def get_work_package(work_package_id: int, all_comments: bool = False) -> 
             _optional(client.get_work_package_activities, work_package_id)
         ) as read_activities:
             wp = await client.get_work_package(work_package_id)
-            schema, activities_result = await asyncio.gather(
+            schema, activities = await asyncio.gather(
                 _optional(_read_schema, client, wp), read_activities()
             )
 
@@ -1125,11 +1125,10 @@ async def get_work_package(work_package_id: int, all_comments: bool = False) -> 
                 reverse=True,
             )
 
-        activities: list[dict[str, Any]] | None = None
-        if activities_result is not None:
-            activities = activities_result.get("_embedded", {}).get("elements", [])
-
-        comments = [a for a in activities or [] if comment_text(a)]
+        comments: list[dict[str, Any]] = []
+        if isinstance(activities, dict):
+            activities = activities.get("_embedded", {}).get("elements", [])
+            comments = [a for a in activities if comment_text(a)]
         user_names = await resolve_user_names(client, comments, known_from=wp)
 
         return format_work_package_detail(

@@ -316,9 +316,9 @@ def test_format_empty_sections():
 
 def test_format_schema_fetch_failed():
     wp = _make_wp(custom_fields={"customField3": "5"})
-    result = format_work_package_detail(wp, None, [], [])
+    result = format_work_package_detail(wp, Exception("no schema"), [], [])
     assert "### Custom Fields" in result
-    assert "_Unavailable (fetch error)._" in result
+    assert "_Unavailable (fetch error)._ Cause: no schema\n" in result
 
 
 def test_format_relations_fetch_failed():
@@ -329,12 +329,21 @@ def test_format_relations_fetch_failed():
     assert "_Unavailable (fetch error)._" in result
 
 
+def test_format_cause_of_a_failed_fetch_is_one_short_line():
+    error = Exception("API Error 502: " + "x" * 1000 + "\n\n<html>")
+    result = format_work_package_detail(_make_wp(), _make_schema(), [], error)
+    cause = result.partition("Cause: ")[2]
+    assert cause.startswith("API Error 502")
+    assert len(cause) < 400
+    assert "<html>" not in cause
+
+
 def test_format_activities_fetch_failed():
     wp = _make_wp()
     schema = _make_schema()
-    result = format_work_package_detail(wp, schema, [], None)
+    result = format_work_package_detail(wp, schema, [], Exception("no activities"))
     assert "### Activity" in result
-    assert "_Unavailable (fetch error)._" in result
+    assert "_Unavailable (fetch error)._ Cause: no activities\n" in result
 
 
 def _wp_payload(**relations):
