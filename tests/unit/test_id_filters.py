@@ -1,12 +1,14 @@
 """Unit tests for the multi-value ID filters of the work-package tools."""
 
 import json
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
 import pytest
 from fastmcp import Client
 
 from src import server
+from src.utils import dates
 from src.utils.id_filters import id_filter, parse_ids
 
 TOOL_PARAMS = [
@@ -147,8 +149,10 @@ async def test_tool_refuses_unusable_ids_before_any_request(
 
 @pytest.mark.parametrize(("tool", "param", "field"), TOOL_PARAMS)
 async def test_null_sends_the_same_filters_as_an_omitted_value(
-    op_client, tool, param, field
+    op_client, monkeypatch, tool, param, field
 ):
+    noon = datetime(2026, 1, 14, 12, tzinfo=UTC)
+    monkeypatch.setattr(dates, "now", lambda: noon)
     await _call(tool, {})
     omitted = _sent_filters(op_client)
     await _call(tool, {param: None})
