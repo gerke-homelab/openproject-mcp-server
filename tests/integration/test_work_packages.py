@@ -623,10 +623,15 @@ async def test_create_honours_the_status(
     default = await client.get_work_package(fresh_wp)
     default_href = default["_links"]["status"]["href"]
     status_id = next(
-        s["id"]
-        for s in await client.get_allowed_status_transitions(fresh_wp)
-        if not default_href.endswith(f"/{s['id']}")
+        (
+            s["id"]
+            for s in await client.get_allowed_status_transitions(fresh_wp)
+            if not default_href.endswith(f"/{s['id']}")
+        ),
+        None,
     )
+    if status_id is None:
+        pytest.skip("The workflow allows no other status")
     created = await client.create_work_package(
         {
             "project": project_id,
