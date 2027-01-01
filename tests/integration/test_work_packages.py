@@ -1,10 +1,17 @@
 """Integration tests: work packages."""
 
 import json
+import time
+from unittest.mock import patch
 
 import pytest
 
 from src.client import OpenProjectClient
+from src.tools.work_packages import (
+    UpdateWorkPackageInput,
+    unassign_work_package,
+    update_work_package,
+)
 from tests.integration.conftest import extract_elements
 
 pytestmark = pytest.mark.integration
@@ -177,13 +184,143 @@ async def test_assign_and_unassign(
         f"Expected user {assignee_id} as assignee, got href: {assignee_href}"
     )
 
-    unassigned = await client.update_work_package(fresh_wp, {"assignee_id": None})
-    assignee_href_after = (
-        unassigned.get("_links", {}).get("assignee", {}).get("href") or ""
+    with patch("src.tools.work_packages.get_client", return_value=client):
+        text = await unassign_work_package(fresh_wp)
+    assert "unassigned successfully" in text, text
+    unassigned = await client.get_work_package(fresh_wp)
+    assert unassigned["_links"]["assignee"]["href"] is None
+
+
+async def _update_and_read_back(
+    client: OpenProjectClient, wp_id: int, **fields: object
+) -> dict:
+    with patch("src.tools.work_packages.get_client", return_value=client):
+        text = await update_work_package(
+            UpdateWorkPackageInput(work_package_id=wp_id, **fields)
+        )
+    assert "updated successfully" in text, text
+    assert "None" not in text, text
+    return await client.get_work_package(wp_id)
+
+
+async def test_null_clears_version(
+    client: OpenProjectClient, project_id: int, wp_type_id: int
+) -> None:
+    version = await client.create_version(
+        project_id, {"name": f"integration-test-clear-{time.time_ns()}"}
     )
-    assert not assignee_href_after or assignee_href_after.endswith("null"), (
-        f"Expected null assignee after unassign, got: {assignee_href_after}"
+    try:
+        wp = await client.create_work_package(
+            {
+                "project": project_id,
+                "subject": "integration-test-clear-version",
+                "type": wp_type_id,
+            }
+        )
+        try:
+            wp_set = await _update_and_read_back(
+                client, wp["id"], version_id=version["id"]
+            )
+            assert wp_set["_links"]["version"]["href"].endswith(f"/{version['id']}")
+
+            cleared = await _update_and_read_back(client, wp["id"], version_id=None)
+            assert cleared["_links"]["version"]["href"] is None
+        finally:
+            await client.delete_work_package(wp["id"])
+    finally:
+        await client.delete_version(version["id"])
+
+
+async def test_null_clears_one_date_and_keeps_the_other(
+    client: OpenProjectClient, fresh_wp: int
+) -> None:
+    wp = await _update_and_read_back(
+        client, fresh_wp, start_date="2026-03-02", due_date="2026-03-06"
     )
+    assert (wp["startDate"], wp["dueDate"]) == ("2026-03-02", "2026-03-06")
+
+    wp = await _update_and_read_back(client, fresh_wp, start_date=None)
+    assert (wp["startDate"], wp["dueDate"]) == (None, "2026-03-06")
+
+    wp = await _update_and_read_back(client, fresh_wp, due_date=None)
+    assert (wp["startDate"], wp["dueDate"]) == (None, None)
+
+
+async def test_null_for_derived_parent_dates_is_reported_and_other_changes_are_saved(
+    client: OpenProjectClient, project_id: int, wp_type_id: int, fresh_wp: int
+) -> None:
+    child = await client.create_work_package(
+        {
+            "project": project_id,
+            "subject": "integration-test-derived-dates-child",
+            "type": wp_type_id,
+            "startDate": "2026-03-02",
+            "dueDate": "2026-03-06",
+        }
+    )
+    try:
+        await client.update_work_package(child["id"], {"parent_id": fresh_wp})
+        parent = await client.get_work_package(fresh_wp)
+        assert parent["scheduleManually"] is False
+        assert (parent["startDate"], parent["dueDate"]) == ("2026-03-02", "2026-03-06")
+
+        with patch("src.tools.work_packages.get_client", return_value=client):
+            text = await update_work_package(
+                UpdateWorkPackageInput(
+                    work_package_id=fresh_wp,
+                    start_date=None,
+                    due_date=None,
+                    description="saved",
+                )
+            )
+        assert "updated successfully" not in text
+        assert f"#{fresh_wp}" in text
+        assert "startDate is still '2026-03-02'" in text
+        assert "dueDate is still '2026-03-06'" in text
+
+        parent = await client.get_work_package(fresh_wp)
+        assert parent["description"]["raw"] == "saved"
+    finally:
+        await client.delete_work_package(child["id"])
+
+
+async def test_null_clears_description_and_assignee(
+    client: OpenProjectClient, fresh_wp: int
+) -> None:
+    assignees = extract_elements(await client.get_available_assignees(fresh_wp))
+    if not assignees:
+        pytest.skip("No assignable users for this work package")
+
+    wp = await _update_and_read_back(
+        client, fresh_wp, description="to clear", assignee_id=assignees[0]["id"]
+    )
+    assert wp["description"]["raw"] == "to clear"
+    assert wp["_links"]["assignee"]["href"]
+
+    wp = await _update_and_read_back(
+        client, fresh_wp, description=None, assignee_id=None
+    )
+    assert not wp["description"]["raw"]
+    assert wp["_links"]["assignee"]["href"] is None
+
+
+async def test_null_clears_percentage_done(
+    client: OpenProjectClient, fresh_wp: int
+) -> None:
+    current = await client.get_work_package(fresh_wp)
+    form = await client._request(
+        "POST",
+        f"/work_packages/{fresh_wp}/form",
+        {"lockVersion": current["lockVersion"]},
+    )
+    if not form["_embedded"]["schema"]["percentageDone"]["writable"]:
+        pytest.skip("Progress is derived from the status on this instance")
+
+    wp = await _update_and_read_back(client, fresh_wp, percentage_done=40)
+    assert wp["percentageDone"] == 40
+
+    wp = await _update_and_read_back(client, fresh_wp, percentage_done=None)
+    assert wp["percentageDone"] is None
 
 
 async def test_list_overdue(client: OpenProjectClient, project_id: int) -> None:

@@ -5,13 +5,19 @@ import os
 import sys
 from unittest.mock import AsyncMock, patch
 
+import pytest
+from fastmcp import Client
+from pydantic import ValidationError
+
 os.environ.setdefault("OPENPROJECT_URL", "http://test.example.com")
 os.environ.setdefault("OPENPROJECT_API_KEY", "test-key")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from src.server import mcp
 from src.tools.work_packages import (
     CreateWorkPackageInput,
+    UpdateWorkPackageInput,
     create_work_package,
     delete_work_package,
     get_work_package,
@@ -20,6 +26,7 @@ from src.tools.work_packages import (
     list_types,
     list_work_packages,
     search_work_packages,
+    update_work_package,
 )
 from src.utils.formatting import format_work_package_detail
 
@@ -576,3 +583,96 @@ async def test_list_work_packages_footer_never_inverts_when_page_empty():
         result = await list_work_packages(offset=40, page_size=20)
         assert "Showing 41-40" not in result
         assert "No work packages found" in result
+
+
+async def _update(fields: dict, response: dict | None = None):
+    with patch("src.tools.work_packages.get_client") as mock_get_client:
+        mock_client = AsyncMock()
+        mock_client.update_work_package = AsyncMock(
+            return_value=response or {"id": 1, "subject": "s"}
+        )
+        mock_get_client.return_value = mock_client
+        text = await update_work_package(
+            UpdateWorkPackageInput(work_package_id=1, **fields)
+        )
+        return text, mock_client.update_work_package
+
+
+@pytest.mark.parametrize(
+    ("field", "client_key"),
+    [
+        ("description", "description"),
+        ("assignee_id", "assignee_id"),
+        ("version_id", "version_id"),
+        ("start_date", "startDate"),
+        ("due_date", "dueDate"),
+        ("percentage_done", "percentage_done"),
+    ],
+)
+async def test_update_sends_explicit_null_and_only_that_field(field, client_key):
+    text, update = await _update({field: None})
+    assert "updated successfully" in text
+    update.assert_awaited_once_with(1, {client_key: None})
+
+
+@pytest.mark.parametrize(
+    "field", ["subject", "type_id", "status_id", "priority_id", "custom_fields"]
+)
+def test_update_refuses_null_for_field_that_cannot_be_cleared(field):
+    with pytest.raises(ValidationError) as exc:
+        UpdateWorkPackageInput(work_package_id=1, **{field: None})
+    assert f"{field} cannot be null. Omit a field to keep its value" in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "fields", [{}, {"custom_fields": {}}, {"validate_status_transition": False}]
+)
+async def test_update_without_changes_reports_no_fields(fields):
+    text, update = await _update(fields)
+    assert "No fields provided to update" in text
+    update.assert_not_awaited()
+
+
+async def test_update_passes_values_under_client_keys():
+    _, update = await _update(
+        {
+            "subject": "new",
+            "status_id": 7,
+            "start_date": "2026-03-02",
+            "percentage_done": 0,
+            "custom_fields": {"customField12": None},
+            "validate_status_transition": False,
+        }
+    )
+    update.assert_awaited_once_with(
+        1,
+        {
+            "subject": "new",
+            "status_id": 7,
+            "startDate": "2026-03-02",
+            "percentage_done": 0,
+            "custom_fields": {"customField12": None},
+            "validate_status_transition": False,
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("percentage", "progress_lines"),
+    [(None, []), (0, ["**Progress**: 0%"]), (40, ["**Progress**: 40%"])],
+)
+async def test_update_reports_progress_only_when_set(percentage, progress_lines):
+    text, _ = await _update(
+        {"subject": "s"}, {"id": 1, "subject": "s", "percentageDone": percentage}
+    )
+    assert "updated successfully" in text
+    assert [x for x in text.splitlines() if "Progress" in x] == progress_lines
+
+
+async def test_update_schema_does_not_advertise_null_as_default():
+    async with Client(mcp) as mcp_client:
+        tools = {tool.name: tool for tool in await mcp_client.list_tools()}
+    schema = tools["update_work_package"].input_schema
+    properties = schema["properties"]["input"]["properties"]
+    assert [n for n, p in properties.items() if p.get("default", ...) is None] == []
+    assert properties["validate_status_transition"]["default"] is True

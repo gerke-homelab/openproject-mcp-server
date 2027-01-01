@@ -1,8 +1,11 @@
 """Integration tests: work package parent-child hierarchy."""
 
+from unittest.mock import patch
+
 import pytest
 
 from src.client import OpenProjectClient
+from src.tools.hierarchy import remove_work_package_parent, set_work_package_parent
 
 pytestmark = pytest.mark.integration
 
@@ -23,13 +26,11 @@ async def test_set_and_remove_parent(
     parent_id, child_id = parent["id"], child["id"]
 
     try:
-        # Set parent via update_work_package (set_work_package_parent uses the
-        # same PATCH endpoint; update_work_package handles _links correctly)
-        result = await client.update_work_package(child_id, {"parent_id": parent_id})
-        parent_href = result.get("_links", {}).get("parent", {}).get("href", "")
-        assert str(parent_id) in parent_href, (
-            f"Expected parent {parent_id} in href, got: {parent_href}"
-        )
+        with patch("src.tools.hierarchy.get_client", return_value=client):
+            text = await set_work_package_parent(child_id, parent_id)
+        assert "is now child of" in text, text
+        child_after_set = await client.get_work_package(child_id)
+        assert child_after_set["_links"]["parent"]["href"].endswith(f"/{parent_id}")
 
         # List children of parent
         children = await client.list_work_package_children(parent_id)
@@ -38,16 +39,11 @@ async def test_set_and_remove_parent(
             f"Child {child_id} not in parent {parent_id} children: {child_ids}"
         )
 
-        # Remove parent
-        result_after = await client.update_work_package(child_id, {"parent_id": None})
-        parent_href_after = (
-            result_after.get("_links", {}).get("parent", {}).get("href") or ""
-        )
-        assert (
-            not parent_href_after
-            or parent_href_after == "null"
-            or parent_href_after == ""
-        ), f"Expected null parent after remove, got: {parent_href_after}"
+        with patch("src.tools.hierarchy.get_client", return_value=client):
+            text = await remove_work_package_parent(child_id)
+        assert "Removed parent" in text, text
+        child_after_remove = await client.get_work_package(child_id)
+        assert child_after_remove["_links"]["parent"]["href"] is None
     finally:
         for wp_id in [child_id, parent_id]:
             try:
