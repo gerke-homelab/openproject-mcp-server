@@ -238,8 +238,9 @@ async def update_query(
     Args:
         query_id: The query ID to update
         name: New query name
-        column_names: New column list (replaces existing columns)
-        sort_by: New sort spec (e.g. 'dueDate-asc')
+        column_names: Columns that replace the current ones, e.g.
+            ["id", "subject"] (valid names: see create_query)
+        sort_by: Sort in '{column}-{asc|desc}' format (e.g. 'dueDate-asc')
         public: Change public/private status
 
     Returns:

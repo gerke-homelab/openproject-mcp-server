@@ -58,8 +58,8 @@ async def list_news(
     Args:
         project_id: Optional project ID to filter news by project
         sort_by_created: If True, sort by creation date descending (newest first)
-        offset: Starting index for pagination (default: 0)
-        page_size: Number of results per page (default: 20)
+        offset: Start row, a multiple of page_size
+        page_size: Number of results per page (default: 20, max: 100)
 
     Returns:
         Formatted list of news entries

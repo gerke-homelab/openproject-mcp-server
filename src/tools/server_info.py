@@ -196,6 +196,9 @@ async def describe_tool(tool_names: list[str]) -> str:
     client never received their schema. Unknown names are reported as not
     found rather than failing the whole call. Use list_capabilities first to
     discover tool names.
+
+    Args:
+        tool_names: Tool names, e.g. ["list_projects", "get_project"]
     """
     try:
         registry = all_tools()

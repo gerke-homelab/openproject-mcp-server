@@ -165,7 +165,7 @@ async def list_work_packages(
         project_id: Project ID to filter by
         assignee_id: Assignee user ID (ignored if unassigned_only=True)
         active_only: If True, only show open work packages (default: True)
-        offset: Row to start from, a multiple of page_size (e.g. 0, 20, 40)
+        offset: Start row, a multiple of page_size
         page_size: Number of results per page (default: 20, max: 100)
         priority_ids: Priority IDs: [1, 2] or "1,2"
         type_ids: Type IDs: [1, 2] or "1,2"
@@ -402,7 +402,7 @@ async def search_work_packages(
         query: Search text to match against work package subject or ID
         project_id: Optional project ID to limit search to a specific project
         active_only: If True, only search open work packages (default: True)
-        offset: Row to start from, a multiple of page_size (e.g. 0, 20, 40)
+        offset: Start row, a multiple of page_size
         page_size: Number of results per page (default: 20, max: 100)
 
     Returns:

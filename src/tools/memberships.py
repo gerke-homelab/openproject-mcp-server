@@ -26,7 +26,7 @@ class CreateMembershipInput(ToolInput):
     group_id: int | None = Field(
         None, description="Group ID (required if user_id not provided)", gt=0
     )
-    role_ids: list[int] | None = Field(None, description="List of role IDs")
+    role_ids: list[int] | None = Field(None, description="Role IDs, e.g. [1, 3]")
     role_id: int | None = Field(
         None, description="Single role ID (alternative to role_ids)", gt=0
     )
@@ -47,7 +47,9 @@ class UpdateMembershipInput(ToolInput):
     """Input model for updating memberships."""
 
     membership_id: int = Field(..., description="Membership ID to update", gt=0)
-    role_ids: list[int] | None = Field(None, description="New list of role IDs")
+    role_ids: list[int] | None = Field(
+        None, description="Role IDs that replace the current ones, e.g. [1, 3]"
+    )
     role_id: int | None = Field(
         None, description="Single role ID (alternative to role_ids)", gt=0
     )

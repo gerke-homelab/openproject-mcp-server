@@ -97,7 +97,7 @@ async def list_work_package_children(
 
     Args:
         work_package_id: ID of the parent work package
-        offset: Starting index for pagination (default: 0)
+        offset: Start row, a multiple of page_size
         page_size: Number of results per page (default: 20, max: 100)
 
     Returns:

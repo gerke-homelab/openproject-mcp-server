@@ -95,7 +95,7 @@ async def list_users(
 
     Args:
         name: Optional name filter (searches for partial matches)
-        status: Optional status filter (e.g., "active", "locked")
+        status: One of 'active', 'locked', 'registered', 'invited'
         offset: Start row, a multiple of page_size
         page_size: Rows, max 100
 
