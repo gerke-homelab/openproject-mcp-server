@@ -20,6 +20,45 @@ uv run python scripts/setup_test_project.py   # one-time setup
 uv run pytest tests/integration -m integration -v
 ```
 
+## Coverage
+
+```bash
+uv run pytest --cov
+```
+
+One CI job measures branch coverage of `src/` with the unit tests and fails below
+`fail_under` in `pyproject.toml`. When your tests raise the total, raise
+`fail_under` to just below it. Do not lower it to make a change pass.
+
+## Dependency audit
+
+```bash
+uv run python scripts/audit_dependencies.py                     # every locked package
+uv run python scripts/audit_dependencies.py --base origin/main  # only what your branch adds
+```
+
+The script runs `pip-audit` on every package that `uv.lock` pins, for all
+platforms and Python versions.
+
+- **A pull request** fails only for an advisory that its own change to `uv.lock`
+  adds. An advisory published for an old pin does not block other work.
+- **The weekly run** of `dependency-audit.yml` on `main` fails for every advisory
+  that is not accepted, with or without a fix. An external scheduler starts it
+  through `workflow_dispatch`, because GitHub delays or drops `schedule:` runs.
+
+Upgrade the package when a fix exists. Otherwise, accept the advisory in
+`accepted-advisories.toml`. Replace the empty `advisory = []` with entries like
+this; every field is required, and the entry stops counting after `expires`:
+
+```toml
+[[advisory]]
+id = "PYSEC-0000-0"
+package = "example"
+reason = "The server never calls the vulnerable function."
+link = "https://github.com/advisories/GHSA-xxxx-xxxx-xxxx"
+expires = 2030-01-31
+```
+
 ## Adding a tool
 
 1. Find or create the module in `src/tools/` for the API domain
@@ -89,6 +128,6 @@ README).
 ## Before opening a PR
 
 ```bash
-uv run pytest          # all unit tests must pass
+uv run pytest --cov    # all unit tests must pass, above the coverage limit
 uv run pre-commit run --all-files   # formatting + linting
 ```
