@@ -359,7 +359,10 @@ async def _closed_status_id(client: OpenProjectClient, wp_id: int) -> int:
         s["id"] for s in extract_elements(await client.get_statuses()) if s["isClosed"]
     }
     allowed = await client.get_allowed_status_transitions(wp_id)
-    return next(s["id"] for s in allowed if s["id"] in closed)
+    reachable = [s["id"] for s in allowed if s["id"] in closed]
+    if not reachable:
+        pytest.skip("The workflow has no direct transition to a closed status")
+    return int(reachable[0])
 
 
 async def test_close_with_default_precheck(
