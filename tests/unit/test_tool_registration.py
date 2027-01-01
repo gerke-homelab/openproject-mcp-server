@@ -34,10 +34,16 @@ def _functions(
             yield from _functions(ast.iter_child_nodes(node))
 
 
+def _module_name(path: Path, root: Path) -> str:
+    """Return the name that Python gives the module, which has no ``__init__``."""
+    parts = path.relative_to(root).with_suffix("").parts
+    return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+
+
 def _public_functions(root: Path) -> dict[str, str]:
     """Return the file and line of each public function in src/tools, by full name."""
     functions = {
-        ".".join((*path.relative_to(root).with_suffix("").parts, node.name)): (
+        f"{_module_name(path, root)}.{node.name}": (
             f"{path.relative_to(root).as_posix()}:{node.lineno}"
         )
         for path in sorted((root / "src" / "tools").rglob("*.py"))
@@ -146,7 +152,14 @@ def test_function_without_a_tool_that_is_shown_is_found(tmp_path):
         TOOL.format(name="in_a_module_that_is_not_imported", decorator="tracked_tool"),
         encoding="utf-8",
     )
+    package = tools / "new_package"
+    package.mkdir()
+    (package / "__init__.py").write_text(
+        TOOL.format(name="shown_from_a_package", decorator="tracked_tool"),
+        encoding="utf-8",
+    )
     with (tools / "wiki.py").open("a", encoding="utf-8") as wiki:
+        wiki.write("\nimport src.tools.new_package\n")
         wiki.write(TOOL.format(name="shown", decorator="tracked_tool"))
         wiki.write(TOOL.format(name="plain_mcp_tool", decorator="mcp.tool"))
         wiki.write(OTHER_FUNCTIONS)
