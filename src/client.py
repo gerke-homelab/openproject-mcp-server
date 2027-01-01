@@ -98,7 +98,14 @@ def without_credentials(text: str, *configured_urls: str | None) -> str:
 
 
 class ValueNotStoredError(ValueError):
-    """A write succeeded, but the server did not store every value that was sent."""
+    """A write succeeded, but the server did not store every value that was sent.
+
+    ``resource`` is the resource as the server returned it.
+    """
+
+    def __init__(self, message: str, resource: dict) -> None:
+        super().__init__(message)
+        self.resource = resource
 
 
 class OpenProjectAPIError(Exception):
@@ -472,7 +479,8 @@ def _verify_stored(
             f"{resource} was {outcome}, but OpenProject did "
             f"not store every value. {'; '.join(problems)}. The other values were "
             f"saved.{date_hint} Do not repeat the call; correct the "
-            f"stored values if necessary."
+            f"stored values if necessary.",
+            response,
         )
 
 
@@ -1222,6 +1230,8 @@ class OpenProjectClient:
             if "_links" not in payload:
                 payload["_links"] = {}
             payload["_links"]["version"] = _link_to("versions", data["version_id"])
+        if "parent_id" in data:
+            payload["_links"]["parent"] = _link_to("work_packages", data["parent_id"])
 
         # Add date fields (ISO 8601 format: YYYY-MM-DD)
         if "startDate" in data:
@@ -1377,6 +1387,60 @@ class OpenProjectClient:
             Dict: Work package data
         """
         return await self._request("GET", f"/work_packages/{work_package_id}")
+
+    async def require_work_packages(self, work_package_ids: list[int]) -> None:
+        """
+        Raise if a work package does not exist or the user cannot see it.
+
+        OpenProject refuses a filter that holds an unknown ID and does not say
+        which one, so only then each ID is read on its own.
+
+        Args:
+            work_package_ids: The IDs to look up, at most one result page
+
+        Raises:
+            ValueError: Names the IDs that were not found
+        """
+        filters = quote(
+            json.dumps(
+                [
+                    {
+                        "id": {
+                            "operator": "=",
+                            "values": [str(i) for i in work_package_ids],
+                        }
+                    }
+                ]
+            )
+        )
+        try:
+            result = await self._request(
+                "GET", f"/work_packages?filters={filters}&select=elements/id"
+            )
+            found = {wp["id"] for wp in result["_embedded"]["elements"]}
+            missing = [i for i in work_package_ids if i not in found]
+        except OpenProjectAPIError as refusal:
+            if refusal.status != 400:
+                raise
+            missing = [
+                i for i in work_package_ids if not await self._has_work_package(i)
+            ]
+            if not missing:
+                raise
+        if missing:
+            raise ValueError(
+                f"Nothing was written. These work packages do not exist, or you "
+                f"cannot see them: {', '.join(f'#{i}' for i in missing)}."
+            )
+
+    async def _has_work_package(self, work_package_id: int) -> bool:
+        try:
+            await self.get_work_package(work_package_id)
+        except OpenProjectAPIError as refusal:
+            if refusal.status != 404:
+                raise
+            return False
+        return True
 
     async def get_allowed_status_transitions(
         self, work_package_id: int, lock_version: int | None = None

@@ -234,7 +234,7 @@ async def test_get_with_an_unreadable_success_answer_is_an_error(fault):
     async with FakeOpenProject([fault]) as server:
         with pytest.raises(Exception, match="not a JSON object") as error:
             await _call(server, "GET")
-    assert not isinstance(error.value, UnconfirmedWriteError)
+    assert not isinstance(error.value, (UnconfirmedWriteError, OpenProjectAPIError))
 
 
 @pytest.mark.parametrize(
@@ -268,7 +268,7 @@ async def test_long_retry_after_gives_an_error_at_once(method):
     async with FakeOpenProject([fault]) as server:
         with pytest.raises(Exception, match="3600 s") as error:
             await asyncio.wait_for(_call(server, method), 2)
-    assert not isinstance(error.value, UnconfirmedWriteError)
+    assert not isinstance(error.value, (UnconfirmedWriteError, OpenProjectAPIError))
     assert server.requests == [method]
 
 
@@ -312,7 +312,7 @@ async def test_write_that_never_connects_says_nothing_was_written(method):
         pass
     with pytest.raises(Exception, match="This request wrote nothing") as error:
         await _call(server, method)
-    assert not isinstance(error.value, UnconfirmedWriteError)
+    assert not isinstance(error.value, (UnconfirmedWriteError, OpenProjectAPIError))
 
 
 async def test_timeout_before_the_request_is_sent_is_tried_again(caplog):
@@ -359,6 +359,7 @@ async def test_first_refusal_of_a_write_is_an_api_error_with_the_answer(method, 
         with pytest.raises(OpenProjectAPIError, match=f"API Error {status}") as error:
             await _call(server, method)
     assert error.value.response_text == "fault"
+    assert error.value.status == status
     assert server.requests == [method]
 
 
@@ -500,7 +501,7 @@ def test_credentials_of_a_configured_url_are_removed_in_any_form(proxy):
 async def test_refused_get_is_sent_once_after_a_redirect(status):
     redirect = reply(302, headers="Location: /api/v3/items/1\r\n")
     async with FakeOpenProject([redirect, reply(status)] * 4) as server:
-        with pytest.raises(Exception, match=f"API Error {status}"):
+        with pytest.raises(OpenProjectAPIError, match=f"API Error {status}"):
             await _call(server, "GET")
     assert len(server.heads) == 2
 

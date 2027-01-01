@@ -6,6 +6,7 @@ from pydantic import Field
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
+from src.tools.relation_writes import CreateRelationInput
 from src.tools.tool_input import ToolInput
 from src.utils.formatting import (
     format_error,
@@ -15,21 +16,6 @@ from src.utils.formatting import (
     format_relation_for,
     format_success,
 )
-
-
-class CreateRelationInput(ToolInput):
-    """Input model for creating work package relations."""
-
-    from_id: int = Field(..., description="Source work package ID", gt=0)
-    to_id: int = Field(..., description="Target work package ID", gt=0)
-    type: str = Field(
-        ...,
-        description="Relation type (relates, duplicates, blocks, precedes, follows, includes, requires, partof)",
-    )
-    lag: int | None = Field(
-        None, description="Lag in working days (only for precedes/follows)"
-    )
-    description: str | None = Field(None, description="Relation description")
 
 
 class UpdateRelationInput(ToolInput):
@@ -53,15 +39,8 @@ class UpdateRelationInput(ToolInput):
 async def create_work_package_relation(input: CreateRelationInput) -> str:
     """Create a relation between two work packages.
 
-    Relation types:
-    - relates: General association
-    - duplicates: Work package A duplicates B
-    - blocks: Work package A blocks B
-    - precedes: Work package A precedes B (A must finish before B starts)
-    - follows: Work package A follows B (B must finish before A starts)
-    - includes: Work package A includes B (part-of relationship)
-    - requires: Work package A requires B
-    - partof: Work package A is part of B
+    Read as: #<from_id> <type> #<to_id>. "blocked by" means that #<to_id> blocks
+    #<from_id>; "follows" means that #<to_id> must finish first.
 
     OpenProject can store the reverse type with the ends swapped (A precedes B
     becomes B follows A). The result shows the relation as stored.
@@ -84,18 +63,7 @@ async def create_work_package_relation(input: CreateRelationInput) -> str:
     try:
         client = get_client()
 
-        data = {
-            "from_id": input.from_id,
-            "to_id": input.to_id,
-            "type": input.type,
-        }
-
-        if input.lag is not None:
-            data["lag"] = input.lag
-        if input.description:
-            data["description"] = input.description
-
-        result = await client.create_work_package_relation(data)
+        result = await client.create_work_package_relation(input.api_data())
 
         text = format_success("Relation created successfully!\n\n")
         text += f"**ID**: #{result.get('id', 'N/A')}\n"

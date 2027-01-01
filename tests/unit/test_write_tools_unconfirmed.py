@@ -27,6 +27,7 @@ VALUES = {
     "type": "follows",
     "status": None,
     "group_id": None,
+    "parent_id": 2,
     "role_id": None,
     "sort_by": "id-asc",
 }

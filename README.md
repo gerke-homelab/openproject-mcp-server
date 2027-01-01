@@ -198,6 +198,8 @@ OPENPROJECT_MCP_EXCLUDE_TAGS=storages,file-links
 # Full access — default when no env var is set
 ```
 
+A filter hides tools, not parameters. `create_work_package` can also set a parent and create relations, and `update_work_package` can add a comment. To prevent these writes, exclude `work-packages-write` also, not only `hierarchy-write`, `relations-write` or `activities-write`.
+
 ### Discovery tools
 
 Two `system` tools help you inspect what's available:
