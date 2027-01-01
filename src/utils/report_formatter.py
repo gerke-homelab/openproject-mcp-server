@@ -5,6 +5,8 @@ from typing import Any
 
 from src.utils.hal import link_target
 
+RAW_ITEMS_LIMIT = 20
+
 
 def calculate_metrics(work_packages: list[dict], time_entries: list[dict]) -> dict:
     """Calculate key metrics from work packages and time entries.
@@ -439,7 +441,8 @@ def format_report_data_json(
         relations: Optional list of work package relations
 
     Returns:
-        Structured dictionary with all report data
+        Structured dictionary. The metrics cover all items; the raw time entries
+        and members stop at RAW_ITEMS_LIMIT.
     """
     metrics = calculate_metrics(work_packages, time_entries)
     grouped_wps = group_by_status(work_packages)
@@ -459,8 +462,8 @@ def format_report_data_json(
             "blocked": grouped_wps["blocked"],
             "de_scoped": grouped_wps["de_scoped"],
         },
-        "time_entries": time_entries,
-        "members": members,
+        "time_entries": time_entries[:RAW_ITEMS_LIMIT],
+        "members": members[:RAW_ITEMS_LIMIT],
         "blockers": blockers,
         "relations": relations or [],
     }

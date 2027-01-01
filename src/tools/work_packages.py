@@ -13,6 +13,7 @@ from src.utils.formatting import (
     format_error,
     format_failure,
     format_incomplete,
+    format_page_footer,
     format_success,
     format_work_package_detail,
     format_work_package_list,
@@ -448,14 +449,7 @@ async def list_work_packages(
         # Format response
         text = format_work_package_list(work_packages)
 
-        # Add pagination info (only when a further page exists AND rows came back,
-        # so the range can never invert to start > end on an out-of-range offset).
-        if total > page_size and work_packages:
-            start = offset + 1
-            end = offset + len(work_packages)
-            text += f"\n📄 **Pagination**: Showing {start}-{end} of {total} total\n"
-            if end < total:
-                text += f"   Use `offset={offset + page_size}` to see next page\n"
+        text += format_page_footer(offset, page_size, len(work_packages), total)
 
         return text
 
@@ -546,14 +540,7 @@ async def search_work_packages(
         text = f"🔍 **Search Results for '{query}'**: Found {total} work package(s)\n\n"
         text += format_work_package_list(work_packages)
 
-        # Add pagination info (only when a further page exists AND rows came back,
-        # so the range can never invert to start > end on an out-of-range offset).
-        if total > page_size and work_packages:
-            start = offset + 1
-            end = offset + len(work_packages)
-            text += f"\n📄 **Pagination**: Showing {start}-{end} of {total} total\n"
-            if end < total:
-                text += f"   Use `offset={offset + page_size}` to see next page\n"
+        text += format_page_footer(offset, page_size, len(work_packages), total)
 
         return text
 

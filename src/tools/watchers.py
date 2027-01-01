@@ -2,7 +2,12 @@
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
-from src.utils.formatting import format_error, format_failure, format_incomplete
+from src.utils.formatting import (
+    format_error,
+    format_failure,
+    format_page_footer,
+    validate_pagination,
+)
 from src.utils.hal import activity_author, resolve_user_names
 
 
@@ -38,27 +43,38 @@ async def list_watchers(work_package_id: int) -> str:
         "list_available_watchers",
     }
 )
-async def list_available_watchers(work_package_id: int) -> str:
+async def list_available_watchers(
+    work_package_id: int, offset: int = 0, page_size: int = 20
+) -> str:
     """List users eligible to watch a work package (project members with view access).
 
     Useful for autocomplete when adding a watcher.
 
     Args:
         work_package_id: The work package ID
+        offset: Start row, a multiple of page_size
+        page_size: Rows, max 100
 
     Returns:
         List of eligible watchers with IDs and names
     """
     try:
+        if err := validate_pagination(offset, page_size):
+            return err
+
         client = get_client()
-        result = await client.get_available_watchers(work_package_id)
+        result = await client.get_available_watchers(
+            work_package_id, offset=offset, page_size=page_size
+        )
         users = result.get("_embedded", {}).get("elements", [])
+        total = result.get("total", len(users))
+        footer = format_page_footer(offset, page_size, len(users), total)
         if not users:
-            return "✅ No users available to watch this work package."
-        text = f"✅ **Available watchers** ({len(users)}):\n\n"
+            return "✅ No users available to watch this work package." + footer
+        text = f"✅ **Available watchers** ({total}):\n\n"
         for u in users:
             text += f"- **{u.get('name', 'Unknown')}** (ID: {u.get('id', 'N/A')})\n"
-        text += format_incomplete(result)
+        text += footer
 
         return text
     except Exception as e:

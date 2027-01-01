@@ -4,7 +4,11 @@ Elements of a collection carry ``_links`` only. Users on activities have no
 title, and an unset link is ``{"href": None}``.
 """
 
+from collections.abc import Callable
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+from src.client import OpenProjectClient
 
 FORMATTABLE_EMPTY = {"format": "markdown", "raw": "", "html": ""}
 
@@ -108,3 +112,28 @@ def time_entry(entry_id: int, hours: str, **fields: Any) -> dict[str, Any]:
             "activity": link("time_entries/activities", 3, "Development"),
         },
     }
+
+
+def paged_server(
+    total: int, max_page_size: int = 100, element: Callable[[int], dict] | None = None
+) -> tuple[OpenProjectClient, list[str]]:
+    """Return a client and its requests; the server holds ``total`` elements and caps the page size."""
+    client = OpenProjectClient(base_url="https://op.test", api_key="k")
+    requests: list[str] = []
+    make = element or (lambda i: {"id": i})
+
+    async def fake_request(method, endpoint, data=None):
+        requests.append(endpoint)
+        query = parse_qs(urlsplit(endpoint).query)
+        size = min(int(query.get("pageSize", ["20"])[0]), max_page_size)
+        start = (int(query.get("offset", ["1"])[0]) - 1) * size
+        elements = [make(i) for i in range(total)][start : start + size]
+        return {
+            "total": total,
+            "count": len(elements),
+            "pageSize": size,
+            "_embedded": {"elements": elements},
+        }
+
+    client._request = fake_request  # type: ignore[assignment]
+    return client, requests

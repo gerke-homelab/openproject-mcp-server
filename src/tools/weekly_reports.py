@@ -8,9 +8,10 @@ from pydantic import Field
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
-from src.utils.formatting import format_error, format_incomplete
+from src.utils.formatting import format_error
 from src.utils.hal import link_target
 from src.utils.report_formatter import (
+    RAW_ITEMS_LIMIT,
     format_report_data_json,
     format_weekly_report_markdown,
 )
@@ -86,13 +87,20 @@ async def _fetch_all_project_work_packages(client, project_id: int) -> list:
     return all_work_packages
 
 
-def _incomplete_inputs(members: dict, time_entries: dict) -> dict[str, str]:
-    """Name each report input that holds fewer elements than its total."""
-    notes = {
-        "members": format_incomplete(members).strip(),
-        "time_entries": format_incomplete(time_entries).strip(),
-    }
-    return {name: note for name, note in notes.items() if note}
+def _input_notices(members: dict, time_entries: dict, *, raw: bool) -> dict[str, str]:
+    """Name each report input that is not read, or with ``raw`` not listed, in full."""
+    notices = {}
+    for name, result in (("members", members), ("time_entries", time_entries)):
+        read = len(result["_embedded"]["elements"])
+        total = result.get("total", read)
+        notes = []
+        if read < total:
+            notes.append(f"metrics cover {read} of {total}")
+        if raw and read > RAW_ITEMS_LIMIT:
+            notes.append(f"showing {RAW_ITEMS_LIMIT} of {total} raw items")
+        if notes:
+            notices[name] = "; ".join(notes)
+    return notices
 
 
 async def _generate_weekly_report_impl(input: GenerateWeeklyReportInput) -> str:
@@ -258,7 +266,7 @@ async def _generate_weekly_report_impl(input: GenerateWeeklyReportInput) -> str:
                 members=members,
                 relations=relations,
             )
-            data["incomplete"] = _incomplete_inputs(members_result, te_result)
+            data["incomplete"] = _input_notices(members_result, te_result, raw=True)
             return json.dumps(data, indent=2, ensure_ascii=False)
         else:
             # Return markdown report (default)
@@ -274,7 +282,9 @@ async def _generate_weekly_report_impl(input: GenerateWeeklyReportInput) -> str:
                 relations=relations,
             )
 
-            for name, note in _incomplete_inputs(members_result, te_result).items():
+            for name, note in _input_notices(
+                members_result, te_result, raw=False
+            ).items():
                 report += f"\n\n**{name}**: {note}"
             return report
 
@@ -344,8 +354,7 @@ async def get_report_data(input: GetReportDataInput) -> str:
     The returned data includes:
     - Project information
     - Work packages grouped by status (done, in_progress, planned, blocked, de_scoped)
-    - Time entries with hours breakdown
-    - Team members list
+    - Time entries and team members (first 20 of each; metrics cover all)
     - Calculated metrics (counts, hours, percentages)
     - Identified blockers
 
@@ -489,7 +498,7 @@ async def get_report_data(input: GetReportDataInput) -> str:
                 "work_packages_count": len(work_packages),
                 "time_entries_count": len(time_entries),
                 "members_count": len(members),
-                "incomplete": _incomplete_inputs(members_result, te_result),
+                "incomplete": _input_notices(members_result, te_result, raw=True),
             },
             "data": data,
         }

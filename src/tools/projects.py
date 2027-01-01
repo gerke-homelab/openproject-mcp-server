@@ -11,23 +11,35 @@ from src.tools.tool_input import ToolInput
 from src.utils.formatting import (
     format_error,
     format_incomplete,
+    format_page_footer,
     format_project_list,
     format_success,
+    validate_pagination,
 )
 
 
 @tracked_tool(tags={"read", "projects", "projects-read", "list_projects"})
-async def list_projects(active_only: bool = True, show_hierarchy: bool = False) -> str:
+async def list_projects(
+    active_only: bool = True,
+    show_hierarchy: bool = False,
+    offset: int = 0,
+    page_size: int = 20,
+) -> str:
     """List all OpenProject projects.
 
     Args:
         active_only: If True, only show active projects (default: True)
         show_hierarchy: If True, display projects in hierarchical structure (default: False)
+        offset: Start row, a multiple of page_size
+        page_size: Rows, max 100
 
     Returns:
         Formatted list of projects with their status and basic information
     """
     try:
+        if err := validate_pagination(offset, page_size):
+            return err
+
         client = get_client()
 
         # Build filters
@@ -35,14 +47,16 @@ async def list_projects(active_only: bool = True, show_hierarchy: bool = False) 
         if active_only:
             filters = json.dumps([{"active": {"operator": "=", "values": ["t"]}}])
 
-        result = await client.get_projects(filters)
+        result = await client.get_projects(filters, offset=offset, page_size=page_size)
         projects = result.get("_embedded", {}).get("elements", [])
+        total = result.get("total", len(projects))
+        footer = format_page_footer(offset, page_size, len(projects), total)
 
         if not show_hierarchy:
-            return format_project_list(projects) + format_incomplete(result)
+            return format_project_list(projects) + footer
 
         # Format with hierarchy
-        return _format_project_hierarchy(projects) + format_incomplete(result)
+        return _format_project_hierarchy(projects) + footer
 
     except Exception as e:
         return format_error(f"Failed to list projects: {e!s}")
@@ -63,12 +77,17 @@ def _format_project_hierarchy(projects: list) -> str:
     # Build parent-child mapping
     parent_map: dict[int, list[Any]] = {}
     root_projects = []
+    orphaned = []
+    listed_ids = {project.get("id") for project in projects}
 
     for project in projects:
         parent_link = project.get("_links", {}).get("parent", {})
         if parent_link and parent_link.get("href"):
             # Extract parent ID from href (/api/v3/projects/{id})
             parent_id = int(parent_link["href"].split("/")[-1])
+            if parent_id not in listed_ids:
+                orphaned.append(project)
+                continue
             if parent_id not in parent_map:
                 parent_map[parent_id] = []
             parent_map[parent_id].append(project)
@@ -95,18 +114,10 @@ def _format_project_hierarchy(projects: list) -> str:
     for root in root_projects:
         text += format_tree(root)
 
-    # List orphaned subprojects (whose parents are not in the result set)
-    all_shown_ids = {p.get("id") for p in root_projects}
-    for children in parent_map.values():
-        all_shown_ids.update(child.get("id") for child in children)
-
-    orphaned = [p for p in projects if p.get("id") not in all_shown_ids]
     if orphaned:
         text += "\n**Subprojects (parent not shown)**:\n"
         for project in orphaned:
-            text += (
-                f"- **{project.get('name', 'Unnamed')}** (ID: {project.get('id')})\n"
-            )
+            text += format_tree(project)
 
     return text
 

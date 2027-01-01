@@ -7,7 +7,12 @@ from pydantic import Field
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
-from src.utils.formatting import format_error, format_incomplete, format_success
+from src.utils.formatting import (
+    format_error,
+    format_page_footer,
+    format_success,
+    validate_pagination,
+)
 from src.utils.hal import link_target
 
 
@@ -41,6 +46,8 @@ async def list_time_entries(
     user_id: int | None = None,
     from_date: str | None = None,
     to_date: str | None = None,
+    offset: int = 0,
+    page_size: int = 20,
 ) -> str:
     """List time entries with optional filters.
 
@@ -49,11 +56,16 @@ async def list_time_entries(
         user_id: Optional filter by user
         from_date: Optional start date (YYYY-MM-DD)
         to_date: Optional end date (YYYY-MM-DD)
+        offset: Start row, a multiple of page_size
+        page_size: Rows, max 100
 
     Returns:
-        List of time entries
+        One page of time entries, and the total hours of all matching entries
     """
     try:
+        if err := validate_pagination(offset, page_size):
+            return err
+
         client = get_client()
 
         import json
@@ -78,10 +90,11 @@ async def list_time_entries(
         if not entries:
             return "No time entries found."
 
-        text = f"✅ **Found {len(entries)} time entr{'y' if len(entries) == 1 else 'ies'}:**\n\n"
-        total_hours = 0
+        total = result.get("total", len(entries))
+        page = entries[offset : offset + page_size]
+        text = f"✅ **Found {total} time entr{'y' if total == 1 else 'ies'}:**\n\n"
 
-        for entry in entries:
+        for entry in page:
             text += f"**Time Entry #{entry.get('id', 'N/A')}**\n"
             text += f"  Hours: {entry.get('hours', 0)}\n"
             text += f"  Date: {entry.get('spentOn', 'N/A')}\n"
@@ -97,11 +110,14 @@ async def list_time_entries(
             if entry.get("comment", {}).get("raw"):
                 text += f"  Comment: {entry['comment']['raw']}\n"
 
-            total_hours += entry.get("hours", 0)
             text += "\n"
 
-        text += f"**Total Hours**: {total_hours}\n"
-        text += format_incomplete(result)
+        total_hours = sum(entry.get("hours", 0) for entry in entries)
+        counted = (
+            f"all {total}" if len(entries) >= total else f"{len(entries)} of {total}"
+        )
+        text += f"**Total Hours**: {total_hours} ({counted} matching entries)\n"
+        text += format_page_footer(offset, page_size, len(page), len(entries))
 
         return text
 

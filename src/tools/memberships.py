@@ -7,7 +7,12 @@ from pydantic import Field, model_validator
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
-from src.utils.formatting import format_error, format_incomplete, format_success
+from src.utils.formatting import (
+    format_error,
+    format_page_footer,
+    format_success,
+    validate_pagination,
+)
 
 
 class CreateMembershipInput(ToolInput):
@@ -58,27 +63,39 @@ class UpdateMembershipInput(ToolInput):
 
 @tracked_tool(tags={"read", "memberships", "memberships-read", "list_memberships"})
 async def list_memberships(
-    project_id: int | None = None, user_id: int | None = None
+    project_id: int | None = None,
+    user_id: int | None = None,
+    offset: int = 0,
+    page_size: int = 20,
 ) -> str:
     """List memberships (project members).
 
     Args:
         project_id: Optional project ID to filter by project
         user_id: Optional user ID to filter by user
+        offset: Start row, a multiple of page_size
+        page_size: Rows, max 100
 
     Returns:
         List of memberships with project, user, and role information
     """
     try:
+        if err := validate_pagination(offset, page_size):
+            return err
+
         client = get_client()
 
-        result = await client.get_memberships(project_id=project_id, user_id=user_id)
+        result = await client.get_memberships(
+            project_id=project_id, user_id=user_id, offset=offset, page_size=page_size
+        )
         memberships = result.get("_embedded", {}).get("elements", [])
+        total = result.get("total", len(memberships))
+        footer = format_page_footer(offset, page_size, len(memberships), total)
 
         if not memberships:
-            return "No memberships found."
+            return "No memberships found." + footer
 
-        text = f"✅ **Found {len(memberships)} membership(s):**\n\n"
+        text = f"✅ **Found {total} membership(s):**\n\n"
         for member in memberships:
             links = member.get("_links", {})
 
@@ -104,7 +121,7 @@ async def list_memberships(
                 text += f"  Roles: {', '.join(role_names)}\n"
 
             text += "\n"
-        text += format_incomplete(result)
+        text += footer
 
         return text
 

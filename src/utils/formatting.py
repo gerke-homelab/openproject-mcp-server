@@ -12,6 +12,7 @@ __all__ = [
     "format_incomplete",
     "format_news_detail",
     "format_news_list",
+    "format_page_footer",
     "format_project_list",
     "format_relation",
     "format_relation_for",
@@ -435,6 +436,26 @@ def validate_pagination(offset: int, page_size: int) -> str | None:
             f"Page with offset=0, {page_size}, {2 * page_size}, …"
         )
     return None
+
+
+def format_page_footer(offset: int, page_size: int, shown: int, total: int) -> str:
+    """Say which rows a page shows and how to get the next page.
+
+    Empty when the page holds the whole list.
+    """
+    if not shown:
+        if offset and total:
+            return (
+                f"\n📄 **Pagination**: offset={offset} is past the end, {total} total\n"
+            )
+        return ""
+    if total <= page_size:
+        return ""
+    end = offset + shown
+    text = f"\n📄 **Pagination**: Showing {offset + 1}-{end} of {total} total\n"
+    if end < total:
+        text += f"   Use `offset={offset + page_size}` to see next page\n"
+    return text
 
 
 def format_news_list(news_items: list[dict]) -> str:
