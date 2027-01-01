@@ -938,9 +938,9 @@ class OpenProjectClient:
             filters: Optional JSON-encoded filter string
             offset: First row to read
             page_size: Number of rows to read; without it all rows are read
-            at_time: Optional ISO timestamp; filters and values are then those of
-                that time. Without an Enterprise token, OpenProject refuses a time
-                before yesterday.
+            at_time: Optional ISO timestamp in whole seconds (OpenProject drops
+                fractions); filters and values are then those of that time. Without
+                an Enterprise token, OpenProject refuses a time before yesterday.
 
         Returns:
             Dict: API response containing work packages

@@ -31,7 +31,8 @@ STATUSES = [
 
 
 def _stamp(moment: datetime) -> str:
-    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    utc = moment.astimezone(timezone.utc)
+    return f"{utc:%Y-%m-%dT%H:%M:%S}.{utc.microsecond // 1000:03}Z"
 
 
 def _wp(wp_id: int, updated: datetime, created: datetime | None = None, status=1):
@@ -46,6 +47,11 @@ def _wp(wp_id: int, updated: datetime, created: datetime | None = None, status=1
     return wp
 
 
+def _began(version: dict, began: datetime) -> dict:
+    """Say that a version began before its ``updatedAt``, as after a comment edit."""
+    return {**version, "began": _stamp(began)}
+
+
 class FakeServer:
     """Answers the report requests and applies the filters as OpenProject does."""
 
@@ -55,6 +61,7 @@ class FakeServer:
         self.is_enterprise = True
         self.relations: list[dict] = []
         self.time_entries: list[dict] = []
+        self.members: list[dict] = []
         self.failures: dict[str, Exception] = {}
         self.requests: list[tuple[str, dict]] = []
         self.timestamps: list[str | None] = []
@@ -99,13 +106,16 @@ class FakeServer:
         moment = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
         self._refuse_old_time(moment, timestamp)
         created = [{**w, "updatedAt": w["createdAt"]} for w in self.work_packages]
-        versions = [*created, *self.earlier_versions, *self.work_packages]
+        versions = [
+            {"began": version["updatedAt"], **version}
+            for version in [*created, *self.earlier_versions, *self.work_packages]
+        ]
         return list(
             {
                 wp["id"]: wp
-                for wp in sorted(versions, key=lambda wp: wp["updatedAt"])
-                if datetime.fromisoformat(wp["updatedAt"].replace("Z", "+00:00"))
-                <= moment
+                for wp in sorted(versions, key=lambda wp: wp["began"])
+                if datetime.fromisoformat(wp["began"].replace("Z", "+00:00"))
+                <= moment.replace(microsecond=0)
             }.values()
         )
 
@@ -146,7 +156,7 @@ class FakeServer:
         else:
             elements = {
                 "/statuses": STATUSES,
-                "/memberships": [],
+                "/memberships": self.members,
                 "/time_entries": self.time_entries,
             }[url.path]
         size = int(query.get("pageSize", ["20"])[0])
@@ -174,7 +184,7 @@ def host(monkeypatch):
     if not hasattr(time, "tzset"):
         pytest.skip("this host cannot change its timezone")
 
-    def set_host(zone: str, now: datetime = datetime(2026, 1, 20, 12)) -> ZoneInfo:
+    def set_host(zone: str, now: datetime = datetime(2026, 1, 21, 12)) -> ZoneInfo:
         monkeypatch.setenv("TZ", zone)
         time.tzset()
         info = ZoneInfo(zone)
@@ -216,7 +226,7 @@ async def test_report_covers_the_local_week_from_first_to_last_second(
         _wp(1, datetime(2026, 1, 11, 23, 59, 59, tzinfo=tz)),
         _wp(2, datetime(2026, 1, 12, 0, 0, 0, tzinfo=tz)),
         _wp(3, datetime(2026, 1, 18, 12, 0, 0, tzinfo=tz)),
-        _wp(4, datetime(2026, 1, 18, 23, 59, 59, tzinfo=tz)),
+        _wp(4, datetime(2026, 1, 18, 23, 59, 59, 700_000, tzinfo=tz)),
         _wp(5, datetime(2026, 1, 19, 0, 0, 0, tzinfo=tz)),
     ]
 
@@ -280,15 +290,13 @@ def _work_package_queries(op_server) -> list[tuple[str | None, dict]]:
     ]
 
 
-async def test_report_asks_for_the_state_at_the_last_moment_of_a_past_period(
-    op_server, host
-):
+async def test_report_asks_for_the_state_at_the_end_of_a_past_period(op_server, host):
     host("America/New_York")
 
     await _data()
 
     queries = _work_package_queries(op_server)
-    assert {time for time, _ in queries} == {"2026-01-19T04:59:59.999999Z"}
+    assert {time for time, _ in queries} == {"2026-01-19T05:00:00Z"}
     assert [q["updatedAt"]["values"] for _, q in queries] == [
         ["2026-01-12T05:00:00Z", ""],
         ["2025-12-19T05:00:00Z", "2026-01-12T05:00:00Z"],
@@ -403,13 +411,118 @@ async def test_report_fails_for_an_error_that_is_not_about_the_past_state(
 
 
 async def test_a_version_merged_over_the_end_counts_as_changed_in_the_period(
-    op_server, host, monkeypatch
+    op_server, host
 ):
     tz = host("America/New_York")
-    merged = _wp(7, datetime(2026, 1, 19, 0, 2, tzinfo=tz))
-    monkeypatch.setattr(op_server, "_versions_at", lambda timestamp: [merged])
+    op_server.work_packages = [
+        _began(
+            _wp(7, datetime(2026, 1, 19, 0, 2, tzinfo=tz)),
+            datetime(2026, 1, 18, 23, 58, tzinfo=tz),
+        )
+    ]
 
     assert _ids(await _data()) == {7}
+
+
+def _add_comments_edited_after_the_week(op_server, tz) -> None:
+    edited = datetime(2026, 1, 19, 9, tzinfo=tz)
+    before, inside = datetime(2026, 1, 5, tzinfo=tz), datetime(2026, 1, 14, tzinfo=tz)
+    op_server.earlier_versions = [
+        _began(_wp(9, edited), before),
+        _began(_wp(12, edited - timedelta(hours=1)), before),
+    ]
+    op_server.work_packages = [
+        _began(_wp(7, edited), before),
+        _began(_wp(8, edited), inside),
+        _wp(9, inside),
+        _began(_wp(10, edited, status=12), before),
+        _began(_wp(11, edited, status=12), datetime(2025, 12, 1, tzinfo=tz)),
+        _began(_wp(12, edited), inside),
+    ]
+
+
+async def test_a_comment_edited_after_the_period_does_not_count_as_a_change_in_it(
+    op_server, host
+):
+    _add_comments_edited_after_the_week(op_server, host("America/New_York"))
+
+    report = await _data()
+
+    assert _ids(report) == {8, 9, 10, 12}
+    assert "work_packages" not in report["metadata"]["incomplete"]
+    assert len(_work_package_queries(op_server)) == 4
+
+
+async def test_report_names_work_whose_later_edit_cannot_be_checked(op_server, host):
+    tz = host("America/New_York", datetime(2026, 1, 19, 12))
+    _add_comments_edited_after_the_week(op_server, tz)
+    op_server.is_enterprise = False
+
+    report = await _data()
+
+    assert _ids(report) == {7, 8, 9, 10, 11, 12}
+    assert report["metadata"]["incomplete"]["work_packages"] == (
+        "a comment was edited after the period, so these can be unchanged in it: "
+        "#7, #8, #10, #11, #12"
+    )
+
+
+@pytest.mark.parametrize("is_enterprise", [True, False])
+@pytest.mark.parametrize("missing", ["updatedAt", "createdAt"])
+async def test_report_names_work_without_a_date_and_lists_the_rest(
+    op_server, host, monkeypatch, is_enterprise, missing
+):
+    tz = host("UTC")
+    op_server.is_enterprise = is_enterprise
+    inside = datetime(2026, 1, 14, tzinfo=tz)
+    answer = op_server._answer
+
+    def answer_without_date(endpoint):
+        result = answer(endpoint)
+        if urlsplit(endpoint).path.endswith("/work_packages"):
+            result["_embedded"]["elements"] = [
+                {**wp, missing: None} if wp["id"] == 8 else wp
+                for wp in result["_embedded"]["elements"]
+            ]
+        return result
+
+    op_server.work_packages = [_wp(7, inside), _wp(8, inside)]
+    monkeypatch.setattr(op_server, "_answer", answer_without_date)
+
+    report = await _data()
+
+    assert _ids(report) == {7}
+    note = report["metadata"]["incomplete"]["work_packages"]
+    assert note.endswith("left out, because they have no date of change: #8")
+
+
+async def test_time_entries_and_members_need_no_date(op_server, host):
+    host("UTC")
+    op_server.time_entries = [time_entry(1, "PT1H"), time_entry(2, "PT2H")]
+    op_server.members = [{"id": 1}, {"id": 2, "updatedAt": None}]
+
+    report = await _data()
+
+    assert len(report["data"]["time_entries"]) == len(report["data"]["members"]) == 2
+
+
+@pytest.mark.parametrize(
+    ("now", "note"),
+    [
+        (
+            datetime(2026, 1, 21, 12),
+            {"members": "current members, because OpenProject keeps no past ones"},
+        ),
+        (datetime(2026, 1, 18, 12), {}),
+    ],
+)
+async def test_report_marks_the_members_of_a_past_period_as_current(
+    op_server, host, now, note
+):
+    host("UTC", now)
+    op_server.members = [{"id": 1}]
+
+    assert (await _data())["metadata"]["incomplete"] == note
 
 
 async def test_report_shows_the_local_day_of_the_last_change(op_server, host):

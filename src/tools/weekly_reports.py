@@ -60,7 +60,7 @@ _CURRENT_STATE = (
     "this server does not give the state at the end of the period: work that changed "
     "again later can be missing, and statuses and other values are the current ones"
 )
-_CURRENT_RELATIONS = "current relations, because OpenProject keeps no past ones"
+_CURRENT_ITEMS = "current {name}, because OpenProject keeps no past ones"
 
 
 @dataclass
@@ -70,13 +70,13 @@ class _Part:
     items: list[dict] = field(default_factory=list)
     total: int = 0
     error: str | None = None
-    caveat: str | None = None
+    caveats: list[str] = field(default_factory=list)
 
     def notice(self, name: str, *, raw: bool) -> str | None:
         """Say what is not read, or with ``raw`` not listed, in full."""
         if self.error is not None:
             return f"not read: {self.error}"
-        notes = [self.caveat] if self.caveat else []
+        notes = list(self.caveats)
         if len(self.items) < self.total:
             notes.append(f"metrics cover {len(self.items)} of {self.total}")
         if raw and len(self.items) > RAW_ITEMS_LIMIT:
@@ -178,13 +178,36 @@ def _closed_queries(
     ]
 
 
+@dataclass
+class _Found:
+    """The work packages of some queries; ``undated`` ones cannot be placed in time."""
+
+    dated: list[dict]
+    undated: list[dict]
+    unread: int
+
+    def part(self, covered: list[dict]) -> _Part:
+        part = _Part(_newest_first(covered), len(covered) + self.unread)
+        if self.undated:
+            part.caveats.append(
+                f"{len(self.undated)} left out, because they have no date of change: "
+                f"{_id_list(self.undated)}"
+            )
+        return part
+
+
+def _id_list(work_packages: list[dict]) -> str:
+    ids = sorted(wp["id"] for wp in work_packages)
+    more = ", ..." if len(ids) > RAW_ITEMS_LIMIT else ""
+    return ", ".join(f"#{wp_id}" for wp_id in ids[:RAW_ITEMS_LIMIT]) + more
+
+
 async def _run_queries(
     client: Any,
     project_id: int,
     queries: list[dict[str, dict]],
     at_time: str | None = None,
-) -> tuple[list[dict], int]:
-    """Return the work packages of all queries, and how many were not read."""
+) -> _Found:
     results = await asyncio.gather(
         *(
             client.get_work_packages(
@@ -204,7 +227,32 @@ async def _run_queries(
         elements = result["_embedded"]["elements"]
         unread += result.get("total", len(elements)) - len(elements)
         found.update({wp["id"]: wp for wp in elements})
-    return list(found.values()), unread
+    dated: list[dict] = []
+    undated: list[dict] = []
+    for wp in found.values():
+        has_dates = wp.get("updatedAt") and wp.get("createdAt")
+        (dated if has_dates else undated).append(wp)
+    return _Found(dated, undated, unread)
+
+
+async def _unchanged_since(
+    client: Any, project_id: int, day: date, end: str, work_packages: list[dict]
+) -> set[int]:
+    """Return the IDs whose version at the end was already valid when a day began.
+
+    Only for versions with an ``updatedAt`` after the end. A version keeps one
+    ``updatedAt``, so the same value at both times means the same version.
+    """
+    if not work_packages:
+        return set()
+    query = {"status": _ANY_STATUS, "updatedAt": _between(end, "")}
+    earlier = await _run_queries(
+        client, project_id, [query], at_time=dates.start_of_day(day)
+    )
+    updated_at = {wp["id"]: wp["updatedAt"] for wp in earlier.dated}
+    return {
+        wp["id"] for wp in work_packages if updated_at.get(wp["id"]) == wp["updatedAt"]
+    }
 
 
 async def _read_state_at_end(
@@ -212,23 +260,44 @@ async def _read_state_at_end(
 ) -> _Part:
     """Read the work of a past period as it was at the end of the period.
 
-    OpenProject merges quick changes by one user into one version, whose
-    ``updatedAt`` can be later than the time that is read. Such a version counts
-    as changed on the last day.
+    The ``updatedAt`` of a version can be later than the time that is read.
+    OpenProject merges quick changes by one user into one version, and the edit of
+    a comment moves the ``updatedAt`` of the version that holds the comment. Such
+    a version counts if it began in the period, or for closed work in the
+    look-back time.
     """
+    end = dates.start_of_day(last + timedelta(days=1))
     queries = [
         {"status": _ANY_STATUS, "updatedAt": _between(dates.start_of_day(first), "")},
         *_closed_queries(first, last, closed_ids),
     ]
-    found, unread = await _run_queries(
-        client, project_id, queries, at_time=dates.end_of_day(last)
-    )
-    covered = [
+    found = await _run_queries(client, project_id, queries, at_time=end)
+    covered = [wp for wp in found.dated if _is_in_report(wp, first, last)]
+
+    edited_later = [
         wp
-        for wp in found
-        if dates.local_date(wp["updatedAt"]) > last or _is_in_report(wp, first, last)
+        for wp in found.dated
+        if dates.parse_timestamp(wp["updatedAt"]) > dates.parse_timestamp(end)
+        and wp not in covered
     ]
-    return _Part(_newest_first(covered), len(covered) + unread)
+    lookback = min(first, last - _CLOSED_LOOKBACK)
+    closed = [wp for wp in edited_later if _is_closed(link_target(wp, "status").title)]
+    others = [wp for wp in edited_later if wp not in closed]
+    try:
+        unchanged = await _unchanged_since(client, project_id, first, end, others)
+        unchanged |= await _unchanged_since(client, project_id, lookback, end, closed)
+    except OpenProjectAPIError as e:
+        if not e.is_invalid_query:
+            raise
+        part = found.part(covered + edited_later)
+        part.caveats.append(
+            "a comment was edited after the period, so these can be unchanged in it: "
+            f"{_id_list(edited_later)}"
+        )
+        return part
+    return found.part(
+        covered + [wp for wp in edited_later if wp["id"] not in unchanged]
+    )
 
 
 async def _read_current_state(
@@ -249,9 +318,8 @@ async def _read_current_state(
                 "createdAt": _between(start, end),
             }
         )
-    found, unread = await _run_queries(client, project_id, queries)
-    covered = [wp for wp in found if _is_in_report(wp, first, last)]
-    return _Part(_newest_first(covered), len(covered) + unread)
+    found = await _run_queries(client, project_id, queries)
+    return found.part([wp for wp in found.dated if _is_in_report(wp, first, last)])
 
 
 async def _read_work_packages(
@@ -267,7 +335,7 @@ async def _read_work_packages(
         if not e.is_invalid_query:
             raise
     part = await _read_current_state(client, project_id, first, last, closed_ids)
-    part.caveat = _CURRENT_STATE
+    part.caveats.insert(0, _CURRENT_STATE)
     return part
 
 
@@ -305,8 +373,11 @@ async def _read_report_inputs(
         _optional(client.get_time_entries(filters=json.dumps(time_filters))),
     )
     relations = await _optional(_read_relations(client, work_packages.items))
-    if work_packages.items and last < dates.today():
-        relations.caveat = _CURRENT_RELATIONS
+    if last < dates.today():
+        if work_packages.items:
+            relations.caveats.append(_CURRENT_ITEMS.format(name="relations"))
+        if members.items:
+            members.caveats.append(_CURRENT_ITEMS.format(name="members"))
     return _ReportInputs(project, work_packages, members, time_entries, relations)
 
 
@@ -384,8 +455,8 @@ async def generate_weekly_report(input: GenerateWeeklyReportInput) -> str:
     - Work package relations for dependencies
 
     A past period shows work as it was at its end. Without an Enterprise token,
-    OpenProject gives that only for a period that ended yesterday; otherwise the
-    report says that it shows current values.
+    OpenProject refuses times before yesterday; the report then says that it shows
+    current values.
 
     Args:
         input: Report parameters including project_id, date range, and optional metadata
