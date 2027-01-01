@@ -8,6 +8,7 @@ the /time_entries collection endpoint is available regardless of the module.
 
 import datetime
 import json
+from collections.abc import Awaitable, Callable
 
 import pytest
 
@@ -109,3 +110,48 @@ async def test_time_entry_tools_show_targets_and_hours(
         assert report["data"]["metrics"]["total_hours"] >= 2.25
     finally:
         assert await client.delete_time_entry(created["id"])
+
+
+@pytest.mark.parametrize(
+    ("from_offset", "to_offset", "expected"),
+    [
+        (0, None, True),
+        (1, None, False),
+        (None, 0, True),
+        (None, -1, False),
+        (0, 0, True),
+        (-2, -1, False),
+    ],
+)
+async def test_list_time_entries_by_date(
+    client: OpenProjectClient,
+    call_tool: Callable[..., Awaitable[str]],
+    fresh_wp: int,
+    from_offset: int | None,
+    to_offset: int | None,
+    expected: bool,
+) -> None:
+    today = datetime.date.today()
+    entry = await client.create_time_entry(
+        {"work_package_id": fresh_wp, "hours": 1.5, "spent_on": today.isoformat()}
+    )
+    try:
+        dates = {
+            name: (today + datetime.timedelta(days=offset)).isoformat()
+            for name, offset in (("from_date", from_offset), ("to_date", to_offset))
+            if offset is not None
+        }
+        result = await call_tool("list_time_entries", page_size=100, **dates)
+        assert "❌" not in result
+        assert (f"#{entry['id']}**" in result) is expected
+    finally:
+        await client.delete_time_entry(entry["id"])
+
+
+async def test_refused_time_entry_query_shows_the_filters(
+    call_tool: Callable[..., Awaitable[str]],
+) -> None:
+    result = await call_tool("list_time_entries", user_id=999999999)
+
+    assert "User filter has invalid values." in result
+    assert '{"user": {"operator": "=", "values": ["999999999"]}}' in result

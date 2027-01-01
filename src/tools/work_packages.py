@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, ClassVar
 
 from pydantic import Field
@@ -9,6 +10,8 @@ from pydantic import Field
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ClearableInput, ToolInput
+from src.utils import dates
+from src.utils.dates import IsoDate
 from src.utils.formatting import (
     change_texts,
     comment_text,
@@ -41,8 +44,8 @@ class CreateWorkPackageInput(ToolInput):
     description: str | None = Field(
         None, description="Detailed description in raw format"
     )
-    start_date: str | None = Field(None, description="Start date (YYYY-MM-DD)")
-    due_date: str | None = Field(None, description="Due date (YYYY-MM-DD)")
+    start_date: IsoDate | None = Field(None, description="Start date (YYYY-MM-DD)")
+    due_date: IsoDate | None = Field(None, description="Due date (YYYY-MM-DD)")
     assignee_id: int | None = Field(None, description="Assignee user ID", gt=0)
     status_id: int | None = Field(None, description="Status ID", gt=0)
     priority_id: int | None = Field(None, description="Priority ID", gt=0)
@@ -85,14 +88,14 @@ class UpdateWorkPackageInput(ClearableInput):
     assignee_id: int | None = Field(
         None, description="New assignee user ID; null unassigns", gt=0
     )
-    start_date: str | None = Field(
+    start_date: IsoDate | None = Field(
         None,
         description=(
             "New start date (YYYY-MM-DD); null clears it "
             "(on a milestone, clear start_date and due_date together)"
         ),
     )
-    due_date: str | None = Field(
+    due_date: IsoDate | None = Field(
         None,
         description=(
             "New due date (YYYY-MM-DD); null clears it "
@@ -144,10 +147,10 @@ async def list_work_packages(
     type_ids: IdList = None,
     status_ids: IdList = None,
     version_ids: IdList = None,
-    due_before: str | None = None,
-    due_after: str | None = None,
-    created_after: str | None = None,
-    updated_after: str | None = None,
+    due_before: IsoDate | None = None,
+    due_after: IsoDate | None = None,
+    created_after: IsoDate | None = None,
+    updated_after: IsoDate | None = None,
     unassigned_only: bool = False,
     overdue_only: bool = False,
     percentage_done_min: int | None = None,
@@ -200,8 +203,6 @@ async def list_work_packages(
         }
     """
     try:
-        from datetime import date
-
         client = get_client()
 
         # Build filters list
@@ -242,11 +243,7 @@ async def list_work_packages(
         # === DATE FILTERS ===
         # Overdue filter (special case)
         if overdue_only:
-            # Due date < today
-            today = date.today().isoformat()
-            filters_list.append(
-                {"dueDate": {"operator": "<>d", "values": ["2000-01-01", today]}}
-            )
+            filters_list.append(_due_before_today(dates.today()))
         else:
             # Regular due date filters
             if due_before and due_after:
@@ -1073,6 +1070,11 @@ async def get_work_package(work_package_id: int, all_comments: bool = False) -> 
 # ============================================================================
 
 
+def _due_before_today(current_day: date) -> dict[str, Any]:
+    yesterday = current_day - timedelta(days=1)
+    return {"dueDate": {"operator": "<>d", "values": ["", yesterday.isoformat()]}}
+
+
 @tracked_tool(
     tags={"read", "work-packages", "work-packages-read", "list_overdue_work_packages"}
 )
@@ -1103,20 +1105,14 @@ async def list_overdue_work_packages(
         }
     """
     try:
-        from datetime import date, datetime
-
         client = get_client()
+        current_day = dates.today()
 
         # Build filters list
         filters_list: list[dict[str, Any]] = [
             # Status must be open (not closed)
             {"status": {"operator": "o", "values": []}},
-            {
-                "dueDate": {
-                    "operator": "<>d",
-                    "values": ["2000-01-01", date.today().isoformat()],
-                }
-            },
+            _due_before_today(current_day),
         ]
 
         # Add optional filters
@@ -1146,13 +1142,12 @@ async def list_overdue_work_packages(
             return "✅ No overdue work packages found!"
 
         # Calculate days overdue for each task
-        today = date.today()
         for wp in work_packages:
             due_date_str = wp.get("dueDate")
             if due_date_str:
                 try:
                     due_date = datetime.strptime(due_date_str, "%Y-%m-%d").date()
-                    days_overdue = (today - due_date).days
+                    days_overdue = (current_day - due_date).days
                     wp["_days_overdue"] = days_overdue
                 except Exception:
                     wp["_days_overdue"] = 0
@@ -1203,8 +1198,6 @@ async def list_work_packages_due_soon(
         }
     """
     try:
-        from datetime import date, datetime, timedelta
-
         client = get_client()
 
         # Validate days parameter
@@ -1214,8 +1207,8 @@ async def list_work_packages_due_soon(
             return format_error("days cannot exceed 365")
 
         # Calculate date range
-        today = date.today()
-        target_date = today + timedelta(days=days)
+        current_day = dates.today()
+        target_date = current_day + timedelta(days=days)
 
         # Build filters
         filters_list: list[dict[str, Any]] = [
@@ -1225,7 +1218,7 @@ async def list_work_packages_due_soon(
             {
                 "dueDate": {
                     "operator": "<>d",
-                    "values": [today.isoformat(), target_date.isoformat()],
+                    "values": [current_day.isoformat(), target_date.isoformat()],
                 }
             },
         ]
@@ -1260,7 +1253,7 @@ async def list_work_packages_due_soon(
             if due_date_str:
                 try:
                     due_date = datetime.strptime(due_date_str, "%Y-%m-%d").date()
-                    days_until = (due_date - today).days
+                    days_until = (due_date - current_day).days
                     wp["_days_until"] = days_until
                 except Exception:
                     wp["_days_until"] = 999
@@ -1383,10 +1376,10 @@ async def list_work_packages_created_recently(
     active_only: bool = True,
     page_size: int = 50,
 ) -> str:
-    """List work packages created in the last N days.
+    """List work packages created in the last N 24-hour periods.
 
     Args:
-        days: Number of days to look back (default: 7, range: 1-365)
+        days: Number of 24-hour periods to look back (default: 7, range: 1-365)
         project_id: Optional project ID to filter by
         assignee_id: Optional user ID to filter by assignee
         type_ids: Type IDs: [1, 2] or "1,2"
@@ -1412,8 +1405,14 @@ async def list_work_packages_created_recently(
         if days > 365:
             return format_error("days cannot exceed 365")
 
+        since = (dates.now() - timedelta(days=days)).astimezone(UTC)
         filters_list: list[dict[str, Any]] = [
-            {"createdAt": {"operator": "<t", "values": [str(days)]}}
+            {
+                "createdAt": {
+                    "operator": "<>d",
+                    "values": [since.strftime("%Y-%m-%dT%H:%M:%SZ"), ""],
+                }
+            }
         ]
 
         # Add status filter
