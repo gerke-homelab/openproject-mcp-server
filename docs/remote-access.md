@@ -127,7 +127,7 @@ The server limits every request by itself:
 
 | Limit | Value |
 |---|---|
-| Request body on `/mcp`, only read after a valid login | 16 MiB, about 12 MB of attachment. Each JSON value counts as 32 bytes more |
+| Request body on `/mcp`, only read after a valid login | 16 MiB, about 12 MB of attachment. Each `,`, `[` and `{` counts as 32 bytes more, also inside a text |
 | Request bodies on `/mcp` at the same time, without the first 32 KiB of each | 16 MiB for one user, 24 MiB for all users |
 | Request body on `/register` and `/authorize` | 8 KiB |
 | Request body on every other path | 64 KiB |
