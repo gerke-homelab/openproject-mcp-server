@@ -73,6 +73,7 @@ class FakeIdentityProvider:
         self.client_secret = secrets.token_hex(24)
         self.ttl = 3600
         self.refuse_exchange: str | None = None
+        self.refuse_refresh: str | None = None
         self.is_down = False
         self.refresh_delay = 0.0
         self.refreshes_started = 0
@@ -191,6 +192,8 @@ class FakeIdentityProvider:
             time.sleep(self.refresh_delay)
             if self.is_down:
                 return 503, {"Content-Type": "text/html"}, b"<h1>down</h1>"
+            if self.refuse_refresh:
+                return _json({"error": self.refuse_refresh}, 400)
             if not user:
                 return _json({"error": "invalid_grant"}, 400)
         self.grants.append((grant, user))

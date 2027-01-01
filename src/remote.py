@@ -32,7 +32,7 @@ from src.client import OpenProjectClient
 from src.config import DATA_DIR, OIDC_ISSUER, ConfigurationError, HttpSettings
 from src.github_actions import GITHUB_ISSUER, GitHubActionsVerifier
 from src.log_format import use_one_format
-from src.login import LoginProxy, ProviderTokenVerifier
+from src.login import TEMPORARY_ERRORS, LoginProxy, ProviderTokenVerifier
 
 logger = logging.getLogger(__name__)
 
@@ -119,7 +119,7 @@ class TokenExchange:
 
     def _token_from(self, status: int, body: dict) -> str:
         error = body.get("error")
-        if status >= 500:
+        if status >= 500 or error in TEMPORARY_ERRORS:
             raise SignInError("The identity provider failed. Try again later.")
         if error == "invalid_grant":
             raise SignInError(

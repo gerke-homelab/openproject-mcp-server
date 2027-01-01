@@ -2,12 +2,15 @@
 
 import asyncio
 import inspect
+import time
 
 import fastmcp
 import httpx2
 import pytest
 from fake_identity import MCP_CLIENT, FakeIdentityProvider
 from fastmcp.server.auth import TokenVerificationError
+from fastmcp.server.auth.oauth_proxy.models import UpstreamTokenSet
+from fastmcp.server.auth.oauth_proxy.upstream import OAuthError
 from mcp.shared.auth import OAuthClientInformationFull
 
 from src import login
@@ -29,6 +32,19 @@ def verifier(provider):
         issuer=provider.issuer,
         audience=MCP_CLIENT,
         algorithm="RS256",
+    )
+
+
+def login_proxy(provider):
+    return LoginProxy(
+        upstream_authorization_endpoint=f"{provider.url}/authorize",
+        upstream_token_endpoint=f"{provider.url}/token",
+        upstream_client_id=MCP_CLIENT,
+        upstream_client_secret=provider.client_secret,
+        token_verifier=verifier(provider),
+        base_url="https://mcp.example.com",
+        jwt_signing_key="k" * 32,
+        client_registration_ttl_seconds=NINETY_DAYS,
     )
 
 
@@ -87,16 +103,7 @@ async def test_a_registration_is_short_lived_until_a_login_completes(
     provider, tmp_path, monkeypatch
 ):
     monkeypatch.setattr(fastmcp.settings, "home", tmp_path)
-    proxy = LoginProxy(
-        upstream_authorization_endpoint=f"{provider.url}/authorize",
-        upstream_token_endpoint=f"{provider.url}/token",
-        upstream_client_id=MCP_CLIENT,
-        upstream_client_secret=provider.client_secret,
-        token_verifier=verifier(provider),
-        base_url="https://mcp.example.com",
-        jwt_signing_key="k" * 32,
-        client_registration_ttl_seconds=NINETY_DAYS,
-    )
+    proxy = login_proxy(provider)
     client = OAuthClientInformationFull(
         client_id="a-client", redirect_uris=["http://localhost:9/cb"]
     )
@@ -105,6 +112,35 @@ async def test_a_registration_is_short_lived_until_a_login_completes(
     await proxy._renew_client_registration(client)
     _, used = await proxy._client_store.ttl(key="a-client")
     assert unused <= 3600 < NINETY_DAYS - 60 < used
+
+
+@pytest.mark.parametrize(
+    ("error", "raised"),
+    [
+        ("temporarily_unavailable", TokenVerificationError),
+        ("server_error", TokenVerificationError),
+        ("invalid_grant", OAuthError),
+    ],
+)
+async def test_only_a_temporary_error_makes_an_ended_token_retryable(
+    provider, tmp_path, monkeypatch, error, raised
+):
+    monkeypatch.setattr(fastmcp.settings, "home", tmp_path)
+    provider.refuse_refresh = error
+    now = time.time()
+    ended = UpstreamTokenSet(
+        upstream_token_id="a-login",
+        access_token="a",
+        refresh_token="r",
+        refresh_token_expires_at=now + 60,
+        expires_at=now - 1,
+        token_type="Bearer",
+        scope="openid",
+        client_id="a-client",
+        created_at=now,
+    )
+    with pytest.raises(raised):
+        await login_proxy(provider)._try_transparent_refresh(ended)
 
 
 @pytest.mark.parametrize(

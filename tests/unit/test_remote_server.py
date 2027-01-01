@@ -52,6 +52,7 @@ def server(servers):
     yield good
     good.idp.ttl = 3600
     good.idp.refuse_exchange = None
+    good.idp.refuse_refresh = None
     good.idp.granted_api_scope = "api_v3"
     good.idp.is_down = False
 
@@ -363,6 +364,15 @@ async def test_a_wrong_provider_setup_is_not_blamed_on_the_user(server):
     assert "api_v3" in unscoped
 
 
+@pytest.mark.parametrize("error", ["temporarily_unavailable", "server_error"])
+async def test_a_temporary_error_of_the_exchange_is_retryable(server, error):
+    async with server.client(Login(server, "alice")) as client:
+        server.idp.refuse_exchange = error
+        text = await ask(client, "check_permissions")
+    assert "Try again later" in text
+    assert "administrator" not in text
+
+
 async def test_an_outage_of_the_provider_is_retryable_and_keeps_the_login(server):
     tokens, client_id = await logged_in(server, "alice")
     async with httpx2.AsyncClient() as http:
@@ -375,7 +385,13 @@ async def test_an_outage_of_the_provider_is_retryable_and_keeps_the_login(server
         assert (await refresh(server, http, tokens, client_id)).status_code == 200
 
 
-async def test_a_token_that_ends_while_the_provider_hangs_is_not_called_invalid(server):
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [(None, 503), ("temporarily_unavailable", 503), ("invalid_grant", 401)],
+)
+async def test_a_token_that_ends_during_its_refresh_is_invalid_only_if_refused(
+    server, error, status
+):
     server.idp.ttl = 6
     tokens, _ = await logged_in(server, "alice")
     ends = time.time() + 6
@@ -386,11 +402,12 @@ async def test_a_token_that_ends_while_the_provider_hangs_is_not_called_invalid(
         while server.idp.refreshes_started == started:
             assert time.time() < ends
             await asyncio.sleep(0.05)
-        server.idp.is_down = True
+        server.idp.is_down = error is None
+        server.idp.refuse_refresh = error
         answer = await call
     finally:
         server.idp.refresh_delay = 0.0
-    assert answer.status_code == 503
+    assert answer.status_code == status
 
 
 async def test_a_token_close_to_its_end_is_refreshed_before_use(server):

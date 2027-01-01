@@ -36,6 +36,7 @@ STATE_CHARACTERS = 2048
 UNUSED_REGISTRATION_SECONDS = 3600
 REPEATED_REFRESH_SECONDS = 10.0
 REFRESH_BEFORE_EXPIRY_SECONDS = 30
+TEMPORARY_ERRORS = ("temporarily_unavailable", "server_error")
 _KEY_RETRY_SECONDS = 30.0
 _CHECKS_AT_ONCE = 50
 _UNAVAILABLE = "The identity provider does not answer. Try again later"
@@ -209,7 +210,8 @@ class LoginProxy(OAuthProxy):
     ) -> UpstreamTokenSet:
         try:
             return await super()._try_transparent_refresh(upstream_token_set)
-        except (httpx2.HTTPError, ValueError) as e:
-            if upstream_token_set.expires_at <= time.time():
+        except (httpx2.HTTPError, OAuthError, ValueError) as e:
+            is_refusal = isinstance(e, OAuthError) and e.error not in TEMPORARY_ERRORS
+            if not is_refusal and upstream_token_set.expires_at <= time.time():
                 raise TokenVerificationError(_UNAVAILABLE) from e
             raise
