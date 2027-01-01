@@ -8,6 +8,7 @@ from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
 from src.utils.formatting import format_error, format_success
+from src.utils.hal import link_target
 
 
 class CreateTimeEntryInput(ToolInput):
@@ -85,13 +86,13 @@ async def list_time_entries(
             text += f"  Hours: {entry.get('hours', 0)}\n"
             text += f"  Date: {entry.get('spentOn', 'N/A')}\n"
 
-            embedded = entry.get("_embedded", {})
-            if "workPackage" in embedded:
-                text += f"  Work Package: {embedded['workPackage'].get('subject', 'Unknown')}\n"
-            if "user" in embedded:
-                text += f"  User: {embedded['user'].get('name', 'Unknown')}\n"
-            if "activity" in embedded:
-                text += f"  Activity: {embedded['activity'].get('name', 'Unknown')}\n"
+            work_package = link_target(entry, "workPackage")
+            if work_package.id:
+                text += f"  Work Package: {work_package.label}\n"
+            if user := link_target(entry, "user").title:
+                text += f"  User: {user}\n"
+            if activity := link_target(entry, "activity").title:
+                text += f"  Activity: {activity}\n"
 
             if entry.get("comment", {}).get("raw"):
                 text += f"  Comment: {entry['comment']['raw']}\n"
@@ -152,11 +153,11 @@ async def create_time_entry(input: CreateTimeEntryInput) -> str:
         text += f"**Hours**: {result.get('hours', 0)}\n"
         text += f"**Date**: {result.get('spentOn', 'N/A')}\n"
 
-        embedded = result.get("_embedded", {})
-        if "workPackage" in embedded:
-            text += f"**Work Package**: {embedded['workPackage'].get('subject', 'Unknown')}\n"
-        if "activity" in embedded:
-            text += f"**Activity**: {embedded['activity'].get('name', 'Unknown')}\n"
+        work_package = link_target(result, "workPackage")
+        if work_package.id:
+            text += f"**Work Package**: {work_package.label}\n"
+        if activity := link_target(result, "activity").title:
+            text += f"**Activity**: {activity}\n"
 
         if result.get("comment", {}).get("raw"):
             text += f"**Comment**: {result['comment']['raw']}\n"
@@ -202,9 +203,8 @@ async def update_time_entry(input: UpdateTimeEntryInput) -> str:
         text += f"**Hours**: {result.get('hours', 0)}\n"
         text += f"**Date**: {result.get('spentOn', 'N/A')}\n"
 
-        embedded = result.get("_embedded", {})
-        if "activity" in embedded:
-            text += f"**Activity**: {embedded['activity'].get('name', 'Unknown')}\n"
+        if activity := link_target(result, "activity").title:
+            text += f"**Activity**: {activity}\n"
 
         if result.get("comment", {}).get("raw"):
             text += f"**Comment**: {result['comment']['raw']}\n"

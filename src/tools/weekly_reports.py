@@ -9,6 +9,7 @@ from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
 from src.utils.formatting import format_error
+from src.utils.hal import link_target
 from src.utils.report_formatter import (
     format_report_data_json,
     format_weekly_report_markdown,
@@ -137,9 +138,7 @@ async def _generate_weekly_report_impl(input: GenerateWeeklyReportInput) -> str:
         for wp in all_work_packages:
             updated_at = wp.get("updatedAt", "")
             created_at = wp.get("createdAt", "")
-            status_name = (
-                wp.get("_embedded", {}).get("status", {}).get("name", "").lower()
-            )
+            status_name = (link_target(wp, "status").title or "").lower()
 
             is_closed_status = any(
                 keyword in status_name for keyword in closed_status_keywords
@@ -200,7 +199,7 @@ async def _generate_weekly_report_impl(input: GenerateWeeklyReportInput) -> str:
         logger.info("  - Breakdown by status:")
         status_counts: dict[str, int] = {}
         for wp in work_packages:
-            status = wp.get("_embedded", {}).get("status", {}).get("name", "Unknown")
+            status = link_target(wp, "status").title or "Unknown"
             status_counts[status] = status_counts.get(status, 0) + 1
         for status, count in status_counts.items():
             logger.info(f"    {status}: {count}")
@@ -389,9 +388,7 @@ async def get_report_data(input: GetReportDataInput) -> str:
         for wp in all_work_packages:
             updated_at = wp.get("updatedAt", "")
             created_at = wp.get("createdAt", "")
-            status_name = (
-                wp.get("_embedded", {}).get("status", {}).get("name", "").lower()
-            )
+            status_name = (link_target(wp, "status").title or "").lower()
 
             is_closed_status = any(
                 keyword in status_name for keyword in closed_status_keywords

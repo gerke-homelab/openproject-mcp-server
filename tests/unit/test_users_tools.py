@@ -10,7 +10,15 @@ os.environ.setdefault("OPENPROJECT_API_KEY", "test-key")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from src.tools.users import get_user, list_project_members, list_roles, list_users
+from live_shapes import collection, link
+
+from src.tools.users import (
+    get_user,
+    list_project_members,
+    list_roles,
+    list_user_projects,
+    list_users,
+)
 
 
 async def test_list_users():
@@ -119,3 +127,23 @@ async def test_list_project_members():
         result = await list_project_members(4)
         assert "Tom Gerke" in result, f"Expected Tom Gerke in result, got: {result}"
         print("✅ test_list_project_members passed")
+
+
+async def test_list_user_projects_shows_project_and_roles():
+    membership = {
+        "_type": "Membership",
+        "id": 3,
+        "_links": {
+            "project": link("projects", 12, "Test project"),
+            "principal": link("users", 7, "Bot"),
+            "roles": [link("roles", 5, "Project admin")],
+        },
+    }
+    with patch("src.tools.users.get_client") as mock_get_client:
+        mock_client = AsyncMock()
+        mock_client.get_memberships = AsyncMock(return_value=collection(membership))
+        mock_get_client.return_value = mock_client
+        result = await list_user_projects(7)
+    mock_client.get_memberships.assert_awaited_once_with(user_id=7)
+    assert "**Test project** (ID: 12)" in result
+    assert "Roles: Project admin" in result

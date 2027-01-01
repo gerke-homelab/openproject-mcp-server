@@ -1,10 +1,19 @@
 """Integration tests: work package relations."""
 
 import json
+from collections.abc import AsyncIterator
 
 import pytest
+import pytest_asyncio
 
 from src.client import OpenProjectClient
+from src.tools.relations import (
+    CreateRelationInput,
+    create_work_package_relation,
+    get_work_package_relation,
+    list_work_package_relations,
+)
+from src.tools.work_packages import get_work_package
 
 pytestmark = pytest.mark.integration
 
@@ -63,3 +72,66 @@ async def test_relation_lifecycle(
                 await client.delete_work_package(wp_id)
             except Exception:
                 pass
+
+
+@pytest_asyncio.fixture
+async def three_wps(
+    client: OpenProjectClient, project_id: int, wp_type_id: int
+) -> AsyncIterator[dict[str, int]]:
+    ids: dict[str, int] = {}
+    try:
+        for name in ("gated", "blocker", "successor"):
+            wp = await client.create_work_package(
+                {
+                    "project": project_id,
+                    "subject": f"integration-test-{name}",
+                    "type": wp_type_id,
+                }
+            )
+            ids[name] = wp["id"]
+        yield ids
+    finally:
+        for wp_id in ids.values():
+            await client.delete_work_package(wp_id)
+
+
+async def test_relations_read_correctly_from_both_ends(
+    client: OpenProjectClient, three_wps: dict[str, int]
+) -> None:
+    gated, blocker, successor = three_wps.values()
+
+    blocks = await create_work_package_relation(
+        CreateRelationInput(from_id=blocker, to_id=gated, type="blocks")
+    )
+    assert f"**From**: #{blocker}: integration-test-blocker" in blocks
+    assert f"**To**: #{gated}: integration-test-gated" in blocks
+
+    precedes = await create_work_package_relation(
+        CreateRelationInput(from_id=gated, to_id=successor, type="precedes")
+    )
+    assert "**Type**: follows" in precedes
+    assert f"**From**: #{successor}: integration-test-successor" in precedes
+    assert f"**To**: #{gated}: integration-test-gated" in precedes
+
+    expected = {
+        gated: [
+            f"- blocked by #{blocker}: integration-test-blocker",
+            f"- precedes #{successor}: integration-test-successor",
+        ],
+        blocker: [f"- blocks #{gated}: integration-test-gated"],
+        successor: [f"- follows #{gated}: integration-test-gated"],
+    }
+    for wp_id, lines in expected.items():
+        for output in (
+            await list_work_package_relations(wp_id),
+            await get_work_package(wp_id),
+        ):
+            for line in lines:
+                assert line in output
+            assert output.count("(relation #") == len(lines)
+
+    filters = json.dumps([{"involved": {"operator": "=", "values": [str(blocker)]}}])
+    stored = await client.list_work_package_relations(filters)
+    relation_id = stored["_embedded"]["elements"][0]["id"]
+    shown = await get_work_package_relation(relation_id)
+    assert f"**Meaning**: #{blocker} blocks #{gated}" in shown

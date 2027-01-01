@@ -492,6 +492,30 @@ async def test_long_text_custom_field_bare_string(
         await client.delete_work_package(blank_id)
 
 
+async def test_read_tools_name_authors_and_unset_fields(
+    client: OpenProjectClient, fresh_wp: int, project_id: int, current_user_id: int
+) -> None:
+    from src.tools.watchers import get_activity
+    from src.tools.work_packages import (
+        get_work_package,
+        list_work_package_activities,
+        list_work_packages,
+    )
+
+    name = (await client.get_user(current_user_id))["name"]
+    comment = await client.add_work_package_comment(fresh_wp, "integration comment")
+
+    detail = await get_work_package(fresh_wp)
+    assert f"**{name}** (" in detail
+    assert "'format'" not in detail
+    assert f"By: {name}" in await list_work_package_activities(fresh_wp)
+    assert f"**Author**: {name}" in await get_activity(comment["id"])
+
+    listed = await list_work_packages(project_id=project_id, page_size=100)
+    entry = listed.split(f"#{fresh_wp}: ", 1)[1].split("###", 1)[0]
+    assert "Assignee: Unassigned" in entry
+
+
 async def _subject_exists(client: OpenProjectClient, subject: str) -> bool:
     filters = json.dumps([{"subjectOrId": {"operator": "**", "values": [subject]}}])
     return bool(extract_elements(await client.get_work_packages(filters=filters)))

@@ -6,6 +6,7 @@ from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
 from src.utils.formatting import format_error, format_success
+from src.utils.hal import link_target
 
 
 class CreateUserInput(ToolInput):
@@ -259,13 +260,7 @@ async def list_user_projects(user_id: int) -> str:
     try:
         client = get_client()
 
-        import json
-
-        filters = json.dumps(
-            [{"principal": {"operator": "=", "values": [str(user_id)]}}]
-        )
-
-        result = await client.get_memberships(filters)
+        result = await client.get_memberships(user_id=user_id)
         memberships = result.get("_embedded", {}).get("elements", [])
 
         if not memberships:
@@ -273,14 +268,14 @@ async def list_user_projects(user_id: int) -> str:
 
         text = f"✅ **Projects for User #{user_id} ({len(memberships)}):**\n\n"
         for member in memberships:
-            embedded = member.get("_embedded", {})
+            project = link_target(member, "project")
+            text += f"- **{project.title or 'Unknown'}** (ID: {project.id or 'N/A'})\n"
 
-            if "project" in embedded:
-                project_name = embedded["project"].get("name", "Unknown")
-                text += f"- **{project_name}**\n"
-
-            if "roles" in embedded:
-                roles = [r.get("name", "Unknown") for r in embedded["roles"]]
+            roles = [
+                r.get("title", "Unknown")
+                for r in member.get("_links", {}).get("roles", [])
+            ]
+            if roles:
                 text += f"  Roles: {', '.join(roles)}\n"
 
             text += "\n"

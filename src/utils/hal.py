@@ -1,0 +1,75 @@
+"""Read the targets of HAL links in OpenProject API v3 responses."""
+
+import asyncio
+from collections.abc import Iterable
+from typing import Any, NamedTuple
+
+__all__ = ["LinkTarget", "activity_author", "link_target", "resolve_user_names"]
+
+
+class LinkTarget(NamedTuple):
+    """The resource that a HAL link points to."""
+
+    id: str | None
+    title: str | None
+
+    @property
+    def label(self) -> str:
+        """Return ``#<id>: <title>``."""
+        return f"#{self.id or '?'}: {self.title or 'Unknown'}"
+
+
+def link_target(resource: dict[str, Any], rel: str) -> LinkTarget:
+    """Return the ID and title of ``_links.<rel>``.
+
+    Collections carry only ``_links``; a single resource can also carry the
+    target in ``_embedded.<rel>``, which fills in what the link does not give.
+    An empty link (``{"href": null}``) gives an empty target.
+    """
+    link = (resource.get("_links") or {}).get(rel) or {}
+    embedded = (resource.get("_embedded") or {}).get(rel) or {}
+    href = link.get("href") or ""
+    target_id = href.rstrip("/").rsplit("/", 1)[-1] or embedded.get("id")
+    title = link.get("title") or embedded.get("subject") or embedded.get("name")
+    return LinkTarget(str(target_id) if target_id else None, title or None)
+
+
+async def resolve_user_names(
+    client: Any,
+    activities: Iterable[dict[str, Any]],
+    known_from: dict[str, Any] | None = None,
+) -> dict[str, str]:
+    """Map the user IDs of activity authors to names.
+
+    Activities link to their user without a title. Names that the work package
+    ``known_from`` already gives are used first; each other user is fetched
+    once. A user that cannot be fetched is absent from the result.
+    """
+    names: dict[str, str] = {}
+    for rel in ("author", "assignee", "responsible"):
+        person = link_target(known_from or {}, rel)
+        if person.id and person.title:
+            names[person.id] = person.title
+
+    authors = [link_target(activity, "user") for activity in activities]
+    missing = sorted(
+        {a.id for a in authors if a.id and not a.title and a.id not in names}
+    )
+    users = await asyncio.gather(
+        *(client.get_user(int(user_id)) for user_id in missing),
+        return_exceptions=True,
+    )
+    for user_id, user in zip(missing, users, strict=True):
+        if isinstance(user, dict) and user.get("name"):
+            names[user_id] = user["name"]
+    return names
+
+
+def activity_author(activity: dict[str, Any], user_names: dict[str, str]) -> str:
+    """Return the author's name, or ``User #<id>`` if the name is not known."""
+    user = link_target(activity, "user")
+    if user.title:
+        return user.title
+    if user.id:
+        return user_names.get(user.id, f"User #{user.id}")
+    return "Unknown"

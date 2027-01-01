@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Unit tests for work packages tools."""
 
 import os
@@ -10,9 +9,22 @@ from fastmcp import Client
 from pydantic import ValidationError
 
 os.environ.setdefault("OPENPROJECT_URL", "http://test.example.com")
+
+
 os.environ.setdefault("OPENPROJECT_API_KEY", "test-key")
 
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+
+from live_shapes import (
+    FORMATTABLE_EMPTY,
+    activity,
+    collection,
+    link,
+    relation,
+    work_package,
+)
 
 from src.server import mcp
 from src.tools.work_packages import (
@@ -24,6 +36,7 @@ from src.tools.work_packages import (
     list_priorities,
     list_statuses,
     list_types,
+    list_work_package_activities,
     list_work_packages,
     search_work_packages,
     update_work_package,
@@ -52,24 +65,16 @@ async def test_list_work_packages_results():
             return_value={
                 "_embedded": {
                     "elements": [
-                        {
-                            "id": 10,
-                            "subject": "Fix bug",
-                            "_embedded": {
-                                "type": {"name": "Bug"},
-                                "status": {"name": "New"},
-                                "priority": {"name": "Normal"},
-                            },
-                        },
-                        {
-                            "id": 11,
-                            "subject": "Add feature",
-                            "_embedded": {
-                                "type": {"name": "Feature"},
-                                "status": {"name": "In Progress"},
-                                "priority": {"name": "High"},
-                            },
-                        },
+                        work_package(
+                            10, "Fix bug", type_="Bug", status="New", priority="Normal"
+                        ),
+                        work_package(
+                            11,
+                            "Add feature",
+                            type_="Feature",
+                            status="In Progress",
+                            priority="High",
+                        ),
                     ]
                 },
                 "total": 2,
@@ -91,15 +96,13 @@ async def test_search_work_packages():
             return_value={
                 "_embedded": {
                     "elements": [
-                        {
-                            "id": 22,
-                            "subject": "login issue",
-                            "_embedded": {
-                                "type": {"name": "Bug"},
-                                "status": {"name": "New"},
-                                "priority": {"name": "High"},
-                            },
-                        }
+                        work_package(
+                            22,
+                            "login issue",
+                            type_="Bug",
+                            status="New",
+                            priority="High",
+                        )
                     ]
                 },
                 "total": 1,
@@ -236,8 +239,8 @@ def _make_wp(*, custom_fields=None, description="A description.", parent=True):
             "priority": {"name": "High"},
         },
         "_links": {
-            "assignee": {"title": "Tom Gerke"},
-            "author": {"title": "Tom Gerke"},
+            "assignee": link("users", 5, "Tom Gerke"),
+            "author": link("users", 5, "Tom Gerke"),
             "project": {
                 "title": "openproject-mcp-server",
                 "href": "/api/v3/projects/50",
@@ -266,31 +269,17 @@ def _make_form(labels=None):
     return {"_embedded": {"schema": schema}}
 
 
-def _make_relation(rel_type, to_id, to_subject):
-    return {
-        "type": rel_type,
-        "_embedded": {
-            "from": {"id": 929, "subject": "Phase J — tool catalog"},
-            "to": {"id": to_id, "subject": to_subject},
-        },
-    }
-
-
-def _make_activity(user, comment, created_at="2026-06-20T09:00:00Z"):
-    return {
-        "id": 1,
-        "_type": "Activity::Comment",
-        "createdAt": created_at,
-        "comment": {"raw": comment},
-        "_links": {"user": {"title": user}},
-    }
+def _make_relation(rel_type, reverse_type, to_id, to_subject):
+    return relation(
+        77, rel_type, reverse_type, (929, "Phase J — tool catalog"), (to_id, to_subject)
+    )
 
 
 def test_format_full_response():
     wp = _make_wp(custom_fields={"customField3": "5"})
     form = _make_form({"customField3": "Story Points"})
-    relations = [_make_relation("blocks", 930, "get_work_package tool")]
-    activities = [_make_activity("Tom Gerke", "Scoped out the approach.")]
+    relations = [_make_relation("blocks", "blocked", 930, "get_work_package tool")]
+    activities = [activity(1, 5, "Scoped out the approach.")]
     result = format_work_package_detail(wp, form, relations, activities)
 
     assert "## WP #929:" in result
@@ -368,8 +357,8 @@ def _wp_payload():
             "priority": {"name": "High"},
         },
         "_links": {
-            "assignee": {"title": "Tom Gerke"},
-            "author": {"title": "Tom Gerke"},
+            "assignee": link("users", 5, "Tom Gerke"),
+            "author": link("users", 5, "Tom Gerke"),
             "project": {
                 "title": "openproject-mcp-server",
                 "href": "/api/v3/projects/50",
@@ -384,35 +373,20 @@ def _form_payload():
 
 
 def _relations_payload():
-    return {
-        "_embedded": {
-            "elements": [
-                {
-                    "type": "blocks",
-                    "_embedded": {
-                        "from": {"id": 929, "subject": "Phase J"},
-                        "to": {"id": 930, "subject": "get_work_package tool"},
-                    },
-                }
-            ]
-        }
-    }
+    return collection(
+        relation(
+            77, "blocks", "blocked", (929, "Phase J"), (930, "get_work_package tool")
+        ),
+        relation(78, "blocks", "blocked", (12, "Schema"), (929, "Phase J")),
+    )
 
 
 def _activities_payload():
-    return {
-        "_embedded": {
-            "elements": [
-                {
-                    "id": 1,
-                    "_type": "Activity::Comment",
-                    "createdAt": "2026-06-20T09:00:00Z",
-                    "comment": {"raw": "Scoped out the approach."},
-                    "_links": {"user": {"title": "Tom Gerke"}},
-                }
-            ]
-        }
-    }
+    return collection(
+        activity(1, 5, "Scoped out the approach."),
+        activity(2, 8, "Reviewed."),
+        activity(3, 8, "Approved."),
+    )
 
 
 async def test_get_work_package_full():
@@ -434,9 +408,73 @@ async def test_get_work_package_full():
         assert "Phase J" in result
         assert "Story Points" in result
         assert "customField3" in result
-        assert "blocks" in result
-        assert "#930" in result
+        assert "- blocks #930: get_work_package tool" in result
+        assert "- blocked by #12: Schema" in result
         assert "Scoped out the approach." in result
+
+
+async def test_get_work_package_names_comment_authors():
+    with patch("src.tools.work_packages.get_client") as mock_get_client:
+        mock_client = AsyncMock()
+        mock_client.get_work_package = AsyncMock(return_value=_wp_payload())
+        mock_client._request = AsyncMock(return_value=_form_payload())
+        mock_client.list_work_package_relations = AsyncMock(
+            return_value=_relations_payload()
+        )
+        mock_client.get_work_package_activities = AsyncMock(
+            return_value=_activities_payload()
+        )
+        mock_client.get_user = AsyncMock(return_value={"id": 8, "name": "Grace"})
+        mock_get_client.return_value = mock_client
+
+        result = await get_work_package(929)
+
+        assert "**Tom Gerke** (2026-06-20)" in result
+        assert result.count("**Grace** (2026-06-20)") == 2
+        mock_client.get_user.assert_awaited_once_with(8)
+
+
+async def test_activity_list_names_authors_and_survives_a_failed_lookup():
+    async def get_user(user_id):
+        if user_id == 8:
+            raise Exception("404")
+        return {"id": user_id, "name": "Tom Gerke"}
+
+    with patch("src.tools.work_packages.get_client") as mock_get_client:
+        mock_client = AsyncMock()
+        mock_client.get_work_package_activities = AsyncMock(
+            return_value=_activities_payload()
+        )
+        mock_client.get_user = AsyncMock(side_effect=get_user)
+        mock_get_client.return_value = mock_client
+
+        result = await list_work_package_activities(929)
+
+        assert "By: Tom Gerke" in result
+        assert result.count("By: User #8") == 2
+
+
+async def test_list_shows_an_empty_assignee_link_as_unassigned():
+    with patch("src.tools.work_packages.get_client") as mock_get_client:
+        mock_client = AsyncMock()
+        mock_client.get_work_packages = AsyncMock(
+            return_value=collection(
+                work_package(1, "Free"),
+                work_package(2, "Taken", assignee=link("users", 8, "Grace")),
+            )
+        )
+        mock_get_client.return_value = mock_client
+        result = await list_work_packages()
+        assert "Assignee: Unassigned" in result
+        assert "Assignee: Grace" in result
+        assert "Unknown" not in result
+
+
+def test_empty_formattable_custom_field_shows_a_dash():
+    wp = _make_wp(custom_fields={"customField3": FORMATTABLE_EMPTY})
+    form = _make_form({"customField3": "Notes"})
+    result = format_work_package_detail(wp, form, [], [])
+    assert "| Notes | customField3 | — |" in result
 
 
 async def test_get_work_package_form_fails():
@@ -509,23 +547,8 @@ async def test_get_work_package_not_found():
         assert "9999" in result or "Not Found" in result
 
 
-# --- Pagination footer regression tests (WP #1011) -----------------------------
-#
-# The client translates row offset → page number; these tests exercise the *tool*
-# footer arithmetic given what a correctly-paging client returns. The footer must
-# never render a start index greater than its end index.
-
-
 def _wp(idx: int) -> dict:
-    return {
-        "id": idx,
-        "subject": f"WP {idx}",
-        "_embedded": {
-            "type": {"name": "Task"},
-            "status": {"name": "New"},
-            "priority": {"name": "Normal"},
-        },
-    }
+    return work_package(idx, f"WP {idx}", type_="Task", status="New", priority="Normal")
 
 
 async def test_list_work_packages_two_page_traversal():

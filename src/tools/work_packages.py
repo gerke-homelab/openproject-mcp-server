@@ -17,6 +17,7 @@ from src.utils.formatting import (
     format_work_package_list,
     validate_pagination,
 )
+from src.utils.hal import activity_author, resolve_user_names
 
 
 # Pydantic models for type-safe input validation
@@ -1051,19 +1052,15 @@ async def list_work_package_activities(work_package_id: int) -> str:
         text = format_success(
             f"Work Package #{work_package_id} Activities ({len(activities)}):\n\n"
         )
+        user_names = await resolve_user_names(client, activities)
 
         for activity in activities:
             activity_id = activity.get("id", "N/A")
             activity_type = activity.get("_type", "Activity")
             created_at = activity.get("createdAt", "Unknown")
 
-            # Get user from _links
-            links = activity.get("_links", {})
-            user_link = links.get("user", {})
-            user_name = user_link.get("title", "Unknown")
-
             text += f"**Activity #{activity_id}** - {activity_type}\n"
-            text += f"  By: {user_name}\n"
+            text += f"  By: {activity_author(activity, user_names)}\n"
             text += f"  Date: {created_at}\n"
 
             # Show comment if available
@@ -1150,7 +1147,9 @@ async def get_work_package(work_package_id: int) -> str:
         if isinstance(activities_result, dict):
             activities = activities_result.get("_embedded", {}).get("elements", [])
 
-        return format_work_package_detail(wp, form, relations, activities)
+        user_names = await resolve_user_names(client, activities or [], known_from=wp)
+
+        return format_work_package_detail(wp, form, relations, activities, user_names)
 
     except Exception as e:
         return format_error(f"Failed to get work package #{work_package_id}: {e!s}")

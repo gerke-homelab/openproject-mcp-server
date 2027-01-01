@@ -3,6 +3,8 @@
 from datetime import datetime
 from typing import Any
 
+from src.utils.hal import link_target
+
 
 def calculate_metrics(work_packages: list[dict], time_entries: list[dict]) -> dict:
     """Calculate key metrics from work packages and time entries.
@@ -30,14 +32,7 @@ def calculate_metrics(work_packages: list[dict], time_entries: list[dict]) -> di
 
     # Count work packages by status and type
     for wp in work_packages:
-        # Status analysis - try _embedded first, fallback to _links.status.title
-        status_obj = wp.get("_embedded", {}).get("status", {})
-        status_name = status_obj.get("name", "").lower()
-
-        # Fallback: if no status in _embedded, try _links
-        if not status_name or status_name == "unknown":
-            status_link = wp.get("_links", {}).get("status", {})
-            status_name = status_link.get("title", "").lower()
+        status_name = (link_target(wp, "status").title or "").lower()
 
         # Handle empty status by treating as planned
         if not status_name or status_name == "unknown":
@@ -70,7 +65,7 @@ def calculate_metrics(work_packages: list[dict], time_entries: list[dict]) -> di
             metrics["planned_count"] += 1
 
         # Type analysis
-        wp_type = wp.get("_embedded", {}).get("type", {}).get("name", "").lower()
+        wp_type = (link_target(wp, "type").title or "").lower()
         if "bug" in wp_type or "defect" in wp_type:
             metrics["bug_count"] += 1
         elif "feature" in wp_type or "story" in wp_type or "task" in wp_type:
@@ -81,7 +76,7 @@ def calculate_metrics(work_packages: list[dict], time_entries: list[dict]) -> di
         hours = float(te.get("hours", 0))
         metrics["total_hours"] += hours
 
-        activity = te.get("_embedded", {}).get("activity", {}).get("name", "").lower()
+        activity = (link_target(te, "activity").title or "").lower()
         if "development" in activity or "implement" in activity:
             metrics["dev_hours"] += hours
         elif "test" in activity or "qa" in activity:
@@ -111,14 +106,7 @@ def group_by_status(work_packages: list[dict]) -> dict[str, list[dict]]:
     }
 
     for wp in work_packages:
-        # Try _embedded first, fallback to _links.status.title
-        status_obj = wp.get("_embedded", {}).get("status", {})
-        status_name = status_obj.get("name", "").lower()
-
-        # Fallback: if no status in _embedded, try _links
-        if not status_name or status_name == "unknown":
-            status_link = wp.get("_links", {}).get("status", {})
-            status_name = status_link.get("title", "").lower()
+        status_name = (link_target(wp, "status").title or "").lower()
 
         # If status still empty or Unknown, default to 'planned'
         if not status_name or status_name == "unknown":
@@ -174,16 +162,14 @@ def detect_blockers(
     blockers = []
 
     for wp in work_packages:
-        status_name = wp.get("_embedded", {}).get("status", {}).get("name", "").lower()
+        status_name = (link_target(wp, "status").title or "").lower()
         if "blocked" in status_name:
             blockers.append(
                 {
                     "id": wp.get("id"),
                     "subject": wp.get("subject"),
-                    "assignee": wp.get("_embedded", {})
-                    .get("assignee", {})
-                    .get("name", "Unassigned"),
-                    "status": wp.get("_embedded", {}).get("status", {}).get("name"),
+                    "assignee": link_target(wp, "assignee").title or "Unassigned",
+                    "status": link_target(wp, "status").title,
                     "reason": "Status marked as blocked",
                 }
             )
@@ -204,8 +190,7 @@ def format_work_package_row(wp: dict) -> str:
     subject = wp.get("subject", "No subject")[:50]  # Truncate long subjects
 
     # Get assignee
-    assignee = wp.get("_embedded", {}).get("assignee", {})
-    assignee_name = assignee.get("name", "Unassigned") if assignee else "Unassigned"
+    assignee_name = link_target(wp, "assignee").title or "Unassigned"
 
     # Get dates
     due_date = wp.get("dueDate", "N/A")
@@ -220,8 +205,8 @@ def format_work_package_row(wp: dict) -> str:
         updated_date = "N/A"
 
     # Get status and type
-    status = wp.get("_embedded", {}).get("status", {}).get("name", "Unknown")
-    wp_type = wp.get("_embedded", {}).get("type", {}).get("name", "Task")
+    status = link_target(wp, "status").title or "Unknown"
+    wp_type = link_target(wp, "type").title or "Task"
 
     return f"| [{wp_type} #{wp_id}] | {subject} | {assignee_name} | {due_date or updated_date} | {status} |"
 
@@ -353,7 +338,7 @@ def format_weekly_report_markdown(
         for wp in grouped_wps["de_scoped"]:
             wp_id = wp.get("id", "N/A")
             subject = wp.get("subject", "No subject")[:40]
-            status = wp.get("_embedded", {}).get("status", {}).get("name", "Unknown")
+            status = link_target(wp, "status").title or "Unknown"
             report.append(f"| #{wp_id} {subject} | _(Cần cập nhật)_ | {status} |")
         report.append("")
 
@@ -409,9 +394,7 @@ def format_weekly_report_markdown(
     next_week_wps = grouped_wps["planned"][:5]
     if next_week_wps:
         for i, wp in enumerate(next_week_wps, 1):
-            assignee = (
-                wp.get("_embedded", {}).get("assignee", {}).get("name", "Unassigned")
-            )
+            assignee = link_target(wp, "assignee").title or "Unassigned"
             due_date = wp.get("dueDate", "TBD")
             report.append(
                 f"{i}. #{wp.get('id')} {wp.get('subject', 'N/A')} ({assignee} - ETA: {due_date})"

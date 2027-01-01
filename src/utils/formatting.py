@@ -1,6 +1,9 @@
 """Response formatting utilities for consistent output across all tools."""
 
 import re as _re
+from typing import Any
+
+from src.utils.hal import activity_author, link_target
 
 from src.client import ValueNotStoredError
 
@@ -10,6 +13,8 @@ __all__ = [
     "format_news_detail",
     "format_news_list",
     "format_project_list",
+    "format_relation",
+    "format_relation_for",
     "format_success",
     "format_wiki_page_detail",
     "format_work_package_detail",
@@ -17,6 +22,61 @@ __all__ = [
 ]
 
 _CUSTOM_FIELD_RE = _re.compile(r"^customField\d+$")
+
+_RELATION_WORDS = {
+    "blocked": "blocked by",
+    "duplicated": "duplicated by",
+    "partof": "part of",
+    "relates": "relates to",
+    "required": "required by",
+}
+
+
+def _relation_words(relation_type: str) -> str:
+    return _RELATION_WORDS.get(relation_type, relation_type)
+
+
+def format_relation(rel: dict[str, Any]) -> str:
+    """Format the type, both ends and details of a relation as stored.
+
+    OpenProject stores some types as their reverse with the ends swapped, so
+    every value comes from the response.
+    """
+    rel_type = rel.get("type", "Unknown")
+    source = link_target(rel, "from")
+    target = link_target(rel, "to")
+    text = f"**Type**: {rel_type}\n"
+    text += f"**From**: {source.label}\n"
+    text += f"**To**: {target.label}\n"
+    text += f"**Meaning**: #{source.id or '?'} {_relation_words(rel_type)} #{target.id or '?'}\n"
+    if rel.get("lag"):
+        text += f"**Lag**: {rel['lag']} days\n"
+    if rel.get("description"):
+        text += f"**Description**: {rel['description']}\n"
+    return text
+
+
+def format_relation_for(rel: dict[str, Any], work_package_id: int) -> str:
+    """Format a relation as a list item read from one work package's side.
+
+    ``blocked by #12: subject`` means that #12 blocks ``work_package_id``.
+    """
+    source = link_target(rel, "from")
+    target = link_target(rel, "to")
+    rel_type = rel.get("type", "Unknown")
+    if source.id == str(work_package_id):
+        words, other = _relation_words(rel_type), target
+    else:
+        reverse = rel.get("reverseType")
+        words = _relation_words(reverse) if reverse else f"reverse of {rel_type}"
+        other = source
+    details = f"relation #{rel.get('id', 'N/A')}"
+    if rel.get("lag"):
+        details += f", lag {rel['lag']} days"
+    text = f"- {words} {other.label} ({details})\n"
+    if rel.get("description"):
+        text += f"  Description: {rel['description']}\n"
+    return text
 
 
 def format_project_list(projects: list[dict]) -> str:
@@ -139,12 +199,8 @@ def format_work_package_list(
             text += f"  Priority: {priority_display}\n"
 
         # Assignee is in _links
-        assignee_link = links.get("assignee")
-        if assignee_link:
-            assignee_name = assignee_link.get("title", "Unknown")
-            text += f"  Assignee: {assignee_name}\n"
-        else:
-            text += "  Assignee: Unassigned\n"
+        assignee_name = link_target(wp, "assignee").title or "Unassigned"
+        text += f"  Assignee: {assignee_name}\n"
 
         # Date fields with enhanced display for overdue/due soon
         if wp.get("startDate"):
@@ -180,6 +236,7 @@ def format_work_package_detail(
     form: dict | None,
     relations: list[dict] | None,
     activities: list[dict] | None,
+    user_names: dict[str, str] | None = None,
 ) -> str:
     """Format a single work package's full detail for AI consumption.
 
@@ -188,6 +245,7 @@ def format_work_package_detail(
         form: Raw form API response for custom field label resolution, or None if fetch failed.
         relations: List of relation dicts, or None if fetch failed (empty list = no relations).
         activities: List of activity dicts, or None if fetch failed (empty list = no activity).
+        user_names: Names of activity authors by user ID.
 
     Returns:
         Formatted markdown string. All sections always present.
@@ -222,7 +280,7 @@ def format_work_package_detail(
         priority_display = priority_name
 
     # --- Assignee / Author ---
-    assignee = links.get("assignee", {}).get("title", "Unassigned")
+    assignee = link_target(wp, "assignee").title or "Unassigned"
     author = links.get("author", {}).get("title", "Unknown")
 
     # --- Project ---
@@ -279,8 +337,8 @@ def format_work_package_detail(
                 value = wp[key]
                 if value in (None, "", []):
                     display_value = "—"
-                elif isinstance(value, dict):
-                    display_value = value.get("raw") or value.get("html") or str(value)
+                elif isinstance(value, dict) and "raw" in value:
+                    display_value = value["raw"] or "—"
                 else:
                     display_value = str(value)
                 # Escape pipes and collapse newlines so the table cell stays intact
@@ -295,17 +353,7 @@ def format_work_package_detail(
         text += "_None._\n"
     else:
         for rel in relations:
-            rel_type = rel.get("type", "relates")
-            rel_embedded = rel.get("_embedded", {})
-            from_wp = rel_embedded.get("from", {})
-            to_wp = rel_embedded.get("to", {})
-            if from_wp.get("id") == wp_id:
-                other = to_wp
-                direction = f"**{rel_type}** →"
-            else:
-                other = from_wp
-                direction = f"← **{rel_type}**"
-            text += f"- {direction} #{other.get('id', '?')}: {other.get('subject', 'Unknown')}\n"
+            text += format_relation_for(rel, wp_id)
 
     # --- Activity ---
     text += "\n### Activity\n"
@@ -315,7 +363,7 @@ def format_work_package_detail(
         text += "_No comments._\n"
     else:
         for activity in activities:
-            user = activity.get("_links", {}).get("user", {}).get("title", "Unknown")
+            user = activity_author(activity, user_names or {})
             created_at = activity.get("createdAt", "")
             date_part = created_at.split("T")[0] if created_at else "Unknown"
             comment_raw = activity.get("comment", {}).get("raw", "").strip()

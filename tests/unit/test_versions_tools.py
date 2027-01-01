@@ -10,6 +10,8 @@ os.environ.setdefault("OPENPROJECT_API_KEY", "test-key")
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from live_shapes import link
+
 from src.tools.versions import (
     CreateVersionInput,
     UpdateVersionInput,
@@ -41,7 +43,14 @@ async def test_list_versions_results():
             return_value={
                 "_embedded": {
                     "elements": [
-                        {"id": 8, "name": "v1.0", "status": "open"},
+                        {
+                            "id": 8,
+                            "name": "v1.0",
+                            "status": "open",
+                            "_links": {
+                                "definingProject": link("projects", 4, "Home project")
+                            },
+                        },
                         {"id": 9, "name": "v2.0", "status": "locked"},
                     ]
                 }
@@ -50,6 +59,7 @@ async def test_list_versions_results():
         mock_get_client.return_value = mock_client
         result = await list_versions(4)
         assert "v1.0" in result, f"Expected v1.0 in result, got: {result}"
+        assert "Project: Home project" in result
         assert "v2.0" in result, f"Expected v2.0 in result, got: {result}"
         assert "✅" in result, f"Expected success emoji, got: {result}"
         print("✅ test_list_versions_results passed")

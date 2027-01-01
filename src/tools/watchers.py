@@ -3,6 +3,7 @@
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.utils.formatting import format_error, format_failure
+from src.utils.hal import activity_author, resolve_user_names
 
 
 @tracked_tool(tags={"read", "watchers", "watchers-read", "list_watchers"})
@@ -123,11 +124,8 @@ async def get_activity(activity_id: int) -> str:
         client = get_client()
         activity = await client.get_activity(activity_id)
         text = f"✅ **Activity #{activity.get('id')}**\n\n"
-        links = activity.get("_links", {})
-        author = links.get("user", {}).get("title") or links.get("author", {}).get(
-            "title", "Unknown"
-        )
-        text += f"**Author**: {author}\n"
+        user_names = await resolve_user_names(client, [activity])
+        text += f"**Author**: {activity_author(activity, user_names)}\n"
         if activity.get("createdAt"):
             text += f"**Date**: {activity['createdAt'][:10]}\n"
         if activity.get("internal"):

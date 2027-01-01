@@ -10,12 +10,16 @@ os.environ.setdefault("OPENPROJECT_API_KEY", "test-key")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from live_shapes import time_entry
+
 from src.tools.time_entries import (
     CreateTimeEntryInput,
+    UpdateTimeEntryInput,
     create_time_entry,
     delete_time_entry,
     list_time_entries,
     list_time_entry_activities,
+    update_time_entry,
 )
 
 
@@ -33,57 +37,29 @@ async def test_list_time_entries_empty():
         print("✅ test_list_time_entries_empty passed")
 
 
-async def test_list_time_entries_results():
+async def test_create_and_update_succeed_when_the_embedded_work_package_is_null():
+    entry = time_entry(
+        77,
+        "PT1H30M",
+        _embedded={"workPackage": None, "activity": {"id": 3, "name": "Development"}},
+    )
     with patch("src.tools.time_entries.get_client") as mock_get_client:
         mock_client = AsyncMock()
-        mock_client.get_time_entries = AsyncMock(
-            return_value={
-                "_embedded": {
-                    "elements": [
-                        {
-                            "id": 10,
-                            "hours": 2.5,
-                            "spentOn": "2026-06-19",
-                            "_embedded": {
-                                "workPackage": {"subject": "test", "id": 46},
-                                "activity": {"name": "Development"},
-                            },
-                        }
-                    ]
-                }
-            }
-        )
+        mock_client.create_time_entry = AsyncMock(return_value=entry)
+        mock_client.update_time_entry = AsyncMock(return_value=entry)
         mock_get_client.return_value = mock_client
-        result = await list_time_entries()
-        assert "10" in result, f"Expected entry ID in result, got: {result}"
-        assert "2.5" in result, f"Expected hours in result, got: {result}"
-        assert "✅" in result, f"Expected success emoji, got: {result}"
-        print("✅ test_list_time_entries_results passed")
-
-
-async def test_create_time_entry():
-    with patch("src.tools.time_entries.get_client") as mock_get_client:
-        mock_client = AsyncMock()
-        mock_client.create_time_entry = AsyncMock(
-            return_value={
-                "id": 77,
-                "hours": 1.5,
-                "spentOn": "2026-06-19",
-                "_embedded": {
-                    "workPackage": {"subject": "test", "id": 46},
-                    "activity": {"name": "Development"},
-                },
-            }
-        )
-        mock_get_client.return_value = mock_client
-        result = await create_time_entry(
+        created = await create_time_entry(
             CreateTimeEntryInput(
                 work_package_id=46, hours=1.5, spent_on="2026-06-19", activity_id=3
             )
         )
-        assert "77" in result, f"Expected entry ID in result, got: {result}"
-        assert "✅" in result, f"Expected success emoji, got: {result}"
-        print("✅ test_create_time_entry passed")
+        updated = await update_time_entry(
+            UpdateTimeEntryInput(time_entry_id=77, hours=1.5)
+        )
+    assert "**ID**: #77" in created
+    assert "**Work Package**: #46: Logged work" in created
+    for result in (created, updated):
+        assert "**Activity**: Development" in result
 
 
 async def test_delete_time_entry():

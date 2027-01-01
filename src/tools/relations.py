@@ -7,7 +7,12 @@ from pydantic import Field
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
-from src.utils.formatting import format_error, format_success
+from src.utils.formatting import (
+    format_error,
+    format_relation,
+    format_relation_for,
+    format_success,
+)
 
 
 class CreateRelationInput(ToolInput):
@@ -56,6 +61,9 @@ async def create_work_package_relation(input: CreateRelationInput) -> str:
     - requires: Work package A requires B
     - partof: Work package A is part of B
 
+    OpenProject can store the reverse type with the ends swapped (A precedes B
+    becomes B follows A). The result shows the relation as stored.
+
     Args:
         input: Relation data including from_id, to_id, type, and optional lag/description
 
@@ -89,20 +97,7 @@ async def create_work_package_relation(input: CreateRelationInput) -> str:
 
         text = format_success("Relation created successfully!\n\n")
         text += f"**ID**: #{result.get('id', 'N/A')}\n"
-        text += f"**Type**: {result.get('type', 'Unknown')}\n"
-
-        embedded = result.get("_embedded", {})
-        if "from" in embedded:
-            text += f"**From**: {embedded['from'].get('subject', 'Unknown')} (#{input.from_id})\n"
-        if "to" in embedded:
-            text += (
-                f"**To**: {embedded['to'].get('subject', 'Unknown')} (#{input.to_id})\n"
-            )
-
-        if result.get("lag"):
-            text += f"**Lag**: {result['lag']} days\n"
-        if result.get("description"):
-            text += f"**Description**: {result['description']}\n"
+        text += format_relation(result)
 
         return text
 
@@ -125,7 +120,8 @@ async def list_work_package_relations(work_package_id: int) -> str:
         work_package_id: The work package ID
 
     Returns:
-        List of all relations involving this work package
+        List of all relations, each stated from the side of this work package
+        (for example "blocked by #12: subject")
     """
     try:
         client = get_client()
@@ -143,22 +139,9 @@ async def list_work_package_relations(work_package_id: int) -> str:
             return f"Work package #{work_package_id} has no relations."
 
         text = f"✅ **Relations for Work Package #{work_package_id} ({len(relations)}):**\n\n"
+        text += f"Read each line as: #{work_package_id} <relation> <other work package>.\n\n"
         for rel in relations:
-            text += f"**Relation #{rel.get('id', 'N/A')}**\n"
-            text += f"  Type: {rel.get('type', 'Unknown')}\n"
-
-            embedded = rel.get("_embedded", {})
-            if "from" in embedded:
-                text += f"  From: {embedded['from'].get('subject', 'Unknown')} (#{embedded['from'].get('id', 'N/A')})\n"
-            if "to" in embedded:
-                text += f"  To: {embedded['to'].get('subject', 'Unknown')} (#{embedded['to'].get('id', 'N/A')})\n"
-
-            if rel.get("lag"):
-                text += f"  Lag: {rel['lag']} days\n"
-            if rel.get("description"):
-                text += f"  Description: {rel['description']}\n"
-
-            text += "\n"
+            text += format_relation_for(rel, work_package_id)
 
         return text
 
@@ -188,18 +171,7 @@ async def get_work_package_relation(relation_id: int) -> str:
         rel = await client.get_work_package_relation(relation_id)
 
         text = f"✅ **Relation #{rel.get('id')}**\n\n"
-        text += f"**Type**: {rel.get('type', 'Unknown')}\n"
-
-        embedded = rel.get("_embedded", {})
-        if "from" in embedded:
-            text += f"**From**: {embedded['from'].get('subject', 'Unknown')} (#{embedded['from'].get('id', 'N/A')})\n"
-        if "to" in embedded:
-            text += f"**To**: {embedded['to'].get('subject', 'Unknown')} (#{embedded['to'].get('id', 'N/A')})\n"
-
-        if rel.get("lag"):
-            text += f"**Lag**: {rel['lag']} days\n"
-        if rel.get("description"):
-            text += f"**Description**: {rel['description']}\n"
+        text += format_relation(rel)
 
         return text
 
@@ -244,12 +216,7 @@ async def update_work_package_relation(input: UpdateRelationInput) -> str:
         text = format_success(
             f"Relation #{input.relation_id} updated successfully!\n\n"
         )
-        text += f"**Type**: {result.get('type', 'Unknown')}\n"
-
-        if result.get("lag"):
-            text += f"**Lag**: {result['lag']} days\n"
-        if result.get("description"):
-            text += f"**Description**: {result['description']}\n"
+        text += format_relation(result)
 
         return text
 
