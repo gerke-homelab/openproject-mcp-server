@@ -2,11 +2,12 @@
 
 import json
 import time
+import uuid
 from unittest.mock import patch
 
 import pytest
 
-from src.client import OpenProjectClient
+from src.client import OpenProjectClient, ValueNotStoredError
 from src.tools.work_packages import (
     UpdateWorkPackageInput,
     unassign_work_package,
@@ -275,8 +276,8 @@ async def test_null_for_derived_parent_dates_is_reported_and_other_changes_are_s
             )
         assert "updated successfully" not in text
         assert f"#{fresh_wp}" in text
-        assert "startDate is still '2026-03-02'" in text
-        assert "dueDate is still '2026-03-06'" in text
+        assert "startDate: asked for nothing, stored '2026-03-02'" in text
+        assert "dueDate: asked for nothing, stored '2026-03-06'" in text
 
         parent = await client.get_work_package(fresh_wp)
         assert parent["description"]["raw"] == "saved"
@@ -489,6 +490,296 @@ async def test_long_text_custom_field_bare_string(
         assert cf.get("raw") == "set on empty field via bare string", cf
     finally:
         await client.delete_work_package(blank_id)
+
+
+async def _subject_exists(client: OpenProjectClient, subject: str) -> bool:
+    filters = json.dumps([{"subjectOrId": {"operator": "**", "values": [subject]}}])
+    return bool(extract_elements(await client.get_work_packages(filters=filters)))
+
+
+async def test_create_returns_each_custom_field_that_was_set(
+    client: OpenProjectClient, project_id: int, wp_type_id: int
+) -> None:
+    created = await client.create_work_package(
+        {
+            "project": project_id,
+            "subject": "custom-field-create-round-trip",
+            "type": wp_type_id,
+            "custom_fields": {
+                "customField2": "text",
+                "customField4": False,
+                "customField6": None,
+                "customField8": 0,
+            },
+        }
+    )
+    try:
+        fetched = await client.get_work_package(created["id"])
+        assert fetched["customField2"] == "text"
+        assert fetched["customField4"] is False
+        assert fetched["customField6"] is None
+        assert fetched["customField8"] == 0
+    finally:
+        await client.delete_work_package(created["id"])
+
+
+@pytest.mark.parametrize(
+    ("field", "reason"),
+    [("customField999999", "does not exist"), ("customField10", "link-type")],
+)
+async def test_refused_custom_field_creates_no_work_package(
+    client: OpenProjectClient,
+    project_id: int,
+    wp_type_id: int,
+    field: str,
+    reason: str,
+) -> None:
+    subject = f"refused-{uuid.uuid4().hex}"
+    data = {"project": project_id, "subject": subject, "type": wp_type_id}
+    with pytest.raises(ValueError, match=reason) as exc:
+        await client.create_work_package({**data, "custom_fields": {field: "x"}})
+    assert "customField2 (" in str(exc.value)
+    assert not await _subject_exists(client, subject)
+
+    control = await client.create_work_package(data)
+    try:
+        assert await _subject_exists(client, subject)
+    finally:
+        await client.delete_work_package(control["id"])
+
+
+async def test_refused_custom_field_leaves_the_work_package_unchanged(
+    client: OpenProjectClient, fresh_wp: int
+) -> None:
+    before = await client.get_work_package(fresh_wp)
+    with pytest.raises(ValueError, match="does not exist"):
+        await client.update_work_package(
+            fresh_wp,
+            {"subject": "changed", "custom_fields": {"customField999999": "x"}},
+        )
+    after = await client.get_work_package(fresh_wp)
+    assert after["subject"] == before["subject"]
+    assert after["lockVersion"] == before["lockVersion"]
+
+
+async def test_update_checks_custom_fields_against_the_target_type(
+    client: OpenProjectClient, project_id: int, fresh_wp: int
+) -> None:
+    current = await client.get_work_package(fresh_wp)
+    types = extract_elements(await client.get_types(project_id))
+    own_fields = {k for k in current if k.startswith("customField")}
+    for candidate in types:
+        form = await client._request(
+            "POST",
+            f"/work_packages/{fresh_wp}/form",
+            {
+                "lockVersion": current["lockVersion"],
+                "_links": {"type": {"href": f"/api/v3/types/{candidate['id']}"}},
+            },
+        )
+        missing = sorted(own_fields - set(form["_embedded"]["schema"]))
+        if missing:
+            break
+    else:
+        pytest.skip("All types have the same custom fields")
+
+    with pytest.raises(ValueError, match="does not exist"):
+        await client.update_work_package(
+            fresh_wp,
+            {"type_id": candidate["id"], "custom_fields": {missing[0]: "x"}},
+        )
+    after = await client.get_work_package(fresh_wp)
+    assert after["lockVersion"] == current["lockVersion"]
+
+
+async def test_create_honours_the_status(
+    client: OpenProjectClient, project_id: int, wp_type_id: int, fresh_wp: int
+) -> None:
+    default = await client.get_work_package(fresh_wp)
+    default_href = default["_links"]["status"]["href"]
+    status_id = next(
+        s["id"]
+        for s in await client.get_allowed_status_transitions(fresh_wp)
+        if not default_href.endswith(f"/{s['id']}")
+    )
+    created = await client.create_work_package(
+        {
+            "project": project_id,
+            "subject": "status-on-create",
+            "type": wp_type_id,
+            "status_id": status_id,
+        }
+    )
+    try:
+        fetched = await client.get_work_package(created["id"])
+        assert fetched["_links"]["status"]["href"] == f"/api/v3/statuses/{status_id}"
+    finally:
+        await client.delete_work_package(created["id"])
+
+
+@pytest.mark.parametrize("field", ["type", "status_id", "priority_id"])
+async def test_create_refuses_an_unknown_link_and_creates_nothing(
+    client: OpenProjectClient, project_id: int, wp_type_id: int, field: str
+) -> None:
+    subject = f"refused-{uuid.uuid4().hex}"
+    data = {"project": project_id, "subject": subject, "type": wp_type_id}
+    with pytest.raises(ValueError, match=r"Nothing was written.*Allowed: "):
+        await client.create_work_package({**data, field: 99999})
+    assert not await _subject_exists(client, subject)
+
+
+async def test_create_refuses_a_status_that_the_workflow_does_not_allow(
+    client: OpenProjectClient, project_id: int, wp_type_id: int, fresh_wp: int
+) -> None:
+    allowed = {s["id"] for s in await client.get_allowed_status_transitions(fresh_wp)}
+    others = [
+        s["id"]
+        for s in extract_elements(await client.get_statuses())
+        if s["id"] not in allowed
+    ]
+    if not others:
+        pytest.skip("The workflow allows every status")
+    subject = f"refused-{uuid.uuid4().hex}"
+    with pytest.raises(ValueError, match=r"status id .* is not allowed"):
+        await client.create_work_package(
+            {
+                "project": project_id,
+                "subject": subject,
+                "type": wp_type_id,
+                "status_id": others[0],
+            }
+        )
+    assert not await _subject_exists(client, subject)
+
+
+async def test_create_refuses_two_dates_for_a_milestone(
+    client: OpenProjectClient, project_id: int
+) -> None:
+    types = extract_elements(await client.get_types(project_id))
+    milestone = next((t["id"] for t in types if t["isMilestone"]), None)
+    if milestone is None:
+        pytest.skip("No milestone type in the test project")
+    subject = f"milestone-{uuid.uuid4().hex}"
+    data = {
+        "project": project_id,
+        "subject": subject,
+        "type": milestone,
+        "startDate": "2027-02-01",
+    }
+    with pytest.raises(ValueError, match="milestone has one date"):
+        await client.create_work_package({**data, "dueDate": "2027-02-03"})
+    assert not await _subject_exists(client, subject)
+
+    created = await client.create_work_package({**data, "dueDate": "2027-02-01"})
+    try:
+        assert created["date"] == "2027-02-01"
+    finally:
+        await client.delete_work_package(created["id"])
+
+
+async def test_dates_of_an_automatically_scheduled_parent_are_reported(
+    client: OpenProjectClient, project_id: int, wp_type_id: int, fresh_wp: int
+) -> None:
+    child = await client.create_work_package(
+        {
+            "project": project_id,
+            "subject": "integration-test-scheduled-child",
+            "type": wp_type_id,
+            "startDate": "2027-03-01",
+            "dueDate": "2027-03-05",
+        }
+    )
+    try:
+        await client.update_work_package(child["id"], {"parent_id": fresh_wp})
+        parent = await client.get_work_package(fresh_wp)
+        assert parent["scheduleManually"] is False
+
+        with pytest.raises(ValueNotStoredError) as exc:
+            await client.update_work_package(
+                fresh_wp, {"startDate": "2027-04-01", "dueDate": "2027-04-02"}
+            )
+        assert f"#{fresh_wp} was updated" in str(exc.value)
+        assert "asked for '2027-04-01', stored '2027-03-01'" in str(exc.value)
+        assert "asked for '2027-04-02', stored '2027-03-05'" in str(exc.value)
+    finally:
+        await client.delete_work_package(child["id"])
+
+
+async def test_start_date_of_an_automatically_scheduled_successor_is_reported(
+    client: OpenProjectClient, project_id: int, wp_type_id: int, fresh_wp: int
+) -> None:
+    predecessor = await client.create_work_package(
+        {
+            "project": project_id,
+            "subject": "integration-test-predecessor",
+            "type": wp_type_id,
+            "startDate": "2027-03-01",
+            "dueDate": "2027-03-05",
+        }
+    )
+    try:
+        await client.create_work_package_relation(
+            {"from_id": fresh_wp, "to_id": predecessor["id"], "type": "follows"}
+        )
+        successor = await client.get_work_package(fresh_wp)
+        assert successor["scheduleManually"] is False
+
+        with pytest.raises(ValueNotStoredError) as exc:
+            await client.update_work_package(
+                fresh_wp, {"startDate": "2027-04-01", "dueDate": "2027-04-09"}
+            )
+        assert "startDate: asked for '2027-04-01'" in str(exc.value)
+        assert successor["startDate"] in str(exc.value)
+        assert "dueDate:" not in str(exc.value)
+    finally:
+        await client.delete_work_package(predecessor["id"])
+
+
+async def test_values_that_openproject_reformats_raise_no_alarm(
+    client: OpenProjectClient, fresh_wp: int
+) -> None:
+    await client.update_work_package(
+        fresh_wp,
+        {
+            "subject": "  two  words ",
+            "description": "a\r\nb ",
+            "percentage_done": 40,
+            "custom_fields": {
+                "customField2": 5,
+                "customField3": "a\r\nb ",
+                "customField4": True,
+                "customField5": "20270201",
+                "customField6": "2.50",
+                "customField8": "42",
+                "customField9": "HTTPS://Example.com/A",
+                "customField11": 1e-05,
+            },
+        },
+    )
+
+
+async def test_long_text_field_without_raw_is_refused_and_keeps_its_text(
+    client: OpenProjectClient, fresh_wp: int
+) -> None:
+    await client.update_work_package(
+        fresh_wp, {"custom_fields": {"customField3": "keep"}}
+    )
+    with pytest.raises(ValueError, match="Nothing was written"):
+        await client.update_work_package(
+            fresh_wp, {"custom_fields": {"customField3": {"foo": "x"}}}
+        )
+    wp = await client.get_work_package(fresh_wp)
+    assert wp["customField3"]["raw"] == "keep"
+
+
+@pytest.mark.parametrize("value", ["no", 1])
+async def test_boolean_field_refuses_a_value_that_is_not_a_boolean(
+    client: OpenProjectClient, fresh_wp: int, value: object
+) -> None:
+    with pytest.raises(ValueError, match=r"Nothing was written.*is a boolean"):
+        await client.update_work_package(
+            fresh_wp, {"custom_fields": {"customField4": value}}
+        )
 
 
 async def _closed_status_id(client: OpenProjectClient, wp_id: int) -> int:

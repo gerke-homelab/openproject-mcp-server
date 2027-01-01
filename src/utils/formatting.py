@@ -2,8 +2,11 @@
 
 import re as _re
 
+from src.client import ValueNotStoredError
+
 __all__ = [
     "format_error",
+    "format_failure",
     "format_news_detail",
     "format_news_list",
     "format_project_list",
@@ -512,3 +515,21 @@ def format_wiki_page_detail(page: dict) -> str:
     if content_raw:
         text += f"\n---\n{content_raw}\n"
     return text
+
+
+def format_failure(action: str, error: Exception) -> str:
+    """Format the exception of a write tool.
+
+    A ValueNotStoredError says that the write happened, so it gets no
+    "Failed to ..." prefix, which would invite a retry.
+
+    Args:
+        action: What the tool tried to do, e.g. "assign work package"
+        error: The exception that the client raised
+
+    Returns:
+        str: Formatted error message
+    """
+    if isinstance(error, ValueNotStoredError):
+        return format_error(str(error))
+    return format_error(f"Failed to {action}: {error!s}")

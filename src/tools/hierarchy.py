@@ -4,6 +4,7 @@ from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.utils.formatting import (
     format_error,
+    format_failure,
     format_success,
     format_work_package_list,
     validate_pagination,
@@ -47,7 +48,7 @@ async def set_work_package_parent(child_id: int, parent_id: int) -> str:
         return text
 
     except Exception as e:
-        return format_error(f"Failed to set parent: {e!s}")
+        return format_failure("set parent", e)
 
 
 @tracked_tool(
@@ -77,7 +78,7 @@ async def remove_work_package_parent(work_package_id: int) -> str:
         return format_success(f"Removed parent from work package #{work_package_id}")
 
     except Exception as e:
-        return format_error(f"Failed to remove parent: {e!s}")
+        return format_failure("remove parent", e)
 
 
 @tracked_tool(

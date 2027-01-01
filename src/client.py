@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import ssl
+from datetime import datetime
 from typing import Any, ClassVar
 from urllib.parse import quote
 
@@ -51,72 +52,83 @@ def _offset_to_page(offset: int | None, page_size: int | None) -> int | None:
     return max(1, (offset // page_size) + 1)
 
 
-def _merge_custom_fields(
-    payload: dict,
-    custom_fields: dict | None,
-    reference: dict | None = None,
-    schema: dict | None = None,
-) -> None:
-    """Merge validated custom-field values into a work-package payload in place.
+class ValueNotStoredError(ValueError):
+    """A write succeeded, but the server did not store every value that was sent."""
 
-    Each key must match ``customField<N>``; anything else raises ValueError so
-    the caller fails loudly rather than injecting an arbitrary top-level field.
 
-    OpenProject represents long-text/markdown custom fields (type "Formattable")
-    as ``{"raw": "...", "html": "..."}`` objects rather than bare strings.
-    Passing a bare string for a Formattable field is silently ignored by the API
-    (the write succeeds but the value is discarded).  This function auto-wraps
-    bare strings for Formattable fields, detecting the field type from (in order):
+def _prepare_custom_fields(custom_fields: dict | None, schema: dict) -> dict:
+    """Validate custom fields against a form schema and return the values to send.
 
-    1. ``schema`` — the form/WP schema, where the field entry has
-       ``{"type": "Formattable"}``.  Authoritative even when the field has no
-       current value (e.g. on create), so this is the reliable signal.
-    2. ``reference`` — the current WP or form payload, where an existing
-       ``{"raw": ...}`` value reveals the field is Formattable.  A fallback for
-       when no schema is available.
+    The schema lists exactly the custom fields of the project and type. A bare
+    string for a long-text ("Formattable") field is wrapped as ``{"raw": ...}``,
+    because OpenProject discards the bare string.
 
-    Callers may also pass the value pre-wrapped as ``{"raw": "..."}`` and it
-    will be forwarded as-is.
-
-    Args:
-        payload: The request body being built (mutated in place).
-        custom_fields: Caller-supplied ``{customField<N>: value}`` dict.
-        reference: Optional dict (current WP or form payload) used to detect
-            Formattable fields by an existing ``{"raw": ...}`` value.
-        schema: Optional WP/form schema dict (``_embedded.schema``) used to
-            detect Formattable fields by their declared ``type``.  Preferred
-            over ``reference`` because it works even with no current value.
+    Raises:
+        ValueError: If a key is not a custom field that this tool can write.
     """
     if not custom_fields:
-        return
-    for cf_name, cf_value in custom_fields.items():
-        if not _CUSTOM_FIELD_KEY.match(str(cf_name)):
-            raise ValueError(
-                f"Invalid custom field key {cf_name!r}: must match "
-                f"'customField<N>' (e.g. 'customField12'). Refusing to set an "
-                f"arbitrary top-level property."
+        return {}
+
+    prepared: dict[str, Any] = {}
+    problems = []
+    for key, value in custom_fields.items():
+        if not _CUSTOM_FIELD_KEY.fullmatch(key):
+            problems.append(
+                f"{key!r} is not a custom field key: it must match 'customField<N>'"
             )
-        # Auto-wrap bare strings for Formattable (long-text/markdown) fields.
-        if isinstance(cf_value, str):
-            schema_entry = (schema or {}).get(cf_name)
-            schema_type = (
-                schema_entry.get("type") if isinstance(schema_entry, dict) else None
+            continue
+        field = schema.get(key)
+        if field is None:
+            problems.append(
+                f"{key} does not exist for this project and work package type"
             )
-            ref_value = (reference or {}).get(cf_name)
-            if schema_type == "Formattable":
-                cf_value = {"raw": cf_value}
-            elif isinstance(ref_value, dict) and "raw" in ref_value:
-                cf_value = {"raw": cf_value}
-            elif schema_type is None and (ref_value is None and reference is not None):
-                # Field type not in schema and no current value to infer from —
-                # forward as-is.
-                logger.debug(
-                    "custom field %s type undetermined (not in schema, null "
-                    "reference); forwarding bare string. If this is a long-text "
-                    "field, pass {'raw': <value>} explicitly.",
-                    cf_name,
-                )
-        payload[cf_name] = cf_value
+            continue
+        label = f"{key} ({field.get('name')})"
+        if field.get("location") == "_links":
+            problems.append(
+                f"{label} is a link-type custom field (list, user, version or "
+                f"hierarchy), which this tool does not support"
+            )
+        elif field.get("writable") is False:
+            problems.append(f"{label} is read-only")
+        elif field.get("type") == "Formattable" and isinstance(value, str):
+            prepared[key] = {"raw": value}
+        elif (
+            field.get("type") == "Formattable"
+            and value is not None
+            and not (isinstance(value, dict) and "raw" in value)
+        ):
+            problems.append(f'{label} is long text: give a string or {{"raw": "..."}}')
+        elif (
+            field.get("type") == "Boolean"
+            and value is not None
+            and not isinstance(value, bool)
+        ):
+            problems.append(f"{label} is a boolean: give true, false or null")
+        elif field.get("type") in ("String", "Link") and isinstance(
+            value, (dict, list)
+        ):
+            problems.append(f"{label} is text: give a string")
+        elif field.get("type") in ("String", "Link") and isinstance(
+            value, (bool, int, float)
+        ):
+            prepared[key] = json.dumps(value)
+        else:
+            prepared[key] = value
+
+    if problems:
+        available = ", ".join(
+            f"{key} ({field.get('name')})"
+            for key, field in schema.items()
+            if _CUSTOM_FIELD_KEY.fullmatch(key)
+            and field.get("location") != "_links"
+            and field.get("writable") is not False
+        )
+        raise ValueError(
+            f"Nothing was written. {'; '.join(problems)}. "
+            f"Available custom fields: {available or 'none'}."
+        )
+    return prepared
 
 
 def _link_to(collection: str, resource_id: int | None) -> dict[str, str | None]:
@@ -133,94 +145,176 @@ def _text_or_value(value: Any) -> Any:
     return value
 
 
-def _verify_cleared(response: dict, payload: dict) -> None:
-    """Raise if OpenProject kept a value for a field that the payload set to null.
+def _is_empty(value: Any) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip())
 
-    OpenProject answers 200 and ignores the null when it derives the field, so
-    each null in the PATCH payload is compared with the response.
+
+_DATE_FORMATS = ("%Y-%m-%d", "%Y%m%d", "%G-W%V-%u", "%Y-%j")
+
+
+def _is_same_date(sent: str, stored: str) -> bool:
+    day = sent.strip().split("T")[0]
+    for date_format in _DATE_FORMATS:
+        try:
+            return datetime.strptime(day, date_format).date().isoformat() == stored
+        except ValueError:
+            continue
+    return False
+
+
+def _is_stored(sent: Any, stored: Any, field_type: str | None) -> bool:
+    """Tell whether a stored value is the sent value after server-side casting.
+
+    Formatted text is compared only as empty or not empty. OpenProject casts
+    numbers, rewrites dates to YYYY-MM-DD, and adds or lowercases a URL scheme.
     """
-    kept = {
-        name: response[name]
-        for name, sent in payload.items()
-        if _text_or_value(sent) is None
-        and _text_or_value(response.get(name)) not in (None, "")
-    }
-    response_links = response.get("_links", {})
-    for name, sent in payload.get("_links", {}).items():
-        link = response_links.get(name) or {}
-        if sent == {"href": None} and link.get("href"):
-            kept[name] = link.get("title") or link["href"]
-    if kept:
-        fields = ", ".join(f"{name} is still {value!r}" for name, value in kept.items())
-        raise ValueError(
-            f"OpenProject did not clear every field of work package "
-            f"#{response.get('id')}: {fields}. The other changes were saved. "
-            f"OpenProject probably derives the value, for example the dates of "
-            f"an automatically scheduled parent or successor."
-        )
+    sent, stored = _text_or_value(sent), _text_or_value(stored)
+    if _is_empty(sent) or _is_empty(stored):
+        return _is_empty(sent) and _is_empty(stored)
+    if field_type == "Formattable":
+        return True
+    if field_type == "Date":
+        return _is_same_date(str(sent), stored)
+    if field_type in ("Integer", "Float"):
+        try:
+            return float(sent) == float(stored)
+        except (TypeError, ValueError):
+            return False
+    if field_type == "Link":
+        url, stored_url = str(sent).strip().lower(), str(stored).lower()
+        return stored_url in (url, f"http://{url}")
+    if isinstance(sent, str) and isinstance(stored, str):
+        return sent.split() == stored.split()
+    return bool(sent == stored)
 
 
-def _verify_custom_fields(
-    response: dict,
-    custom_fields: dict | None,
-    operation: str = "write",
+def _link_ids(link: Any) -> list[str]:
+    """Return the resource IDs of one link or a list of links."""
+    links = link if isinstance(link, list) else [link or {}]
+    return [item["href"].rsplit("/", 1)[-1] for item in links if item.get("href")]
+
+
+_QUERY_NAME_ALIASES = {
+    "assignedto": "assignee",
+    "createdon": "createdat",
+    "doneratio": "percentagedone",
+    "estimatedhours": "estimatedtime",
+    "spenthours": "spenttime",
+    "updatedon": "updatedat",
+}
+
+
+def _canonical_id(link_id: str) -> str:
+    """Reduce an ID to one spelling; the API renames query columns and sorts.
+
+    It accepts internal names such as due_date, done_ratio or cf_2 and stores
+    dueDate, percentageDone or customField2.
+    """
+    name, dash, direction = link_id.partition("-")
+    name = re.sub(r"^cf_(\d+)$", r"customField\1", name).replace("_", "").lower()
+    return f"{_QUERY_NAME_ALIASES.get(name, name)}{dash}{direction}"
+
+
+def _same_ids(sent: list[str], stored: list[str]) -> bool:
+    return [_canonical_id(i) for i in sent] == [_canonical_id(i) for i in stored]
+
+
+def _describe_link(link: Any) -> str:
+    links = link if isinstance(link, list) else [link or {}]
+    names = [
+        f"{item['title']!r} (id {item_id})" if item.get("title") else f"id {item_id}"
+        for item in links
+        for item_id in _link_ids(item)
+    ]
+    return ", ".join(names) or "nothing"
+
+
+def _describe(value: Any) -> str:
+    value = _text_or_value(value)
+    return "nothing" if _is_empty(value) else repr(value)[:100]
+
+
+_DATE_COUNTERPART = {"startDate": "date", "dueDate": "date", "date": "dueDate"}
+
+_BUILT_IN_TYPES = {
+    "startDate": "Date",
+    "dueDate": "Date",
+    "date": "Date",
+    "description": "Formattable",
+    "percentageDone": "Integer",
+}
+
+
+def _verify_stored(
+    response: dict, sent: dict, resource: str, outcome: str, schema: dict | None = None
 ) -> None:
-    """Raise if a custom field value was silently dropped by OpenProject.
+    """Raise if the server did not store every value that the caller sent.
 
-    Compares the values we intended to write against what came back in the
-    response.  Only checks fields the caller actually supplied.
+    OpenProject can answer with success and still ignore a value, for example a
+    date that it derives. A milestone has one ``date`` in place of two dates.
 
     Args:
-        response: The API response dict (work package after create/update).
-        custom_fields: The ``{customField<N>: value}`` dict we tried to write.
-        operation: Label for the error message ("create" or "update").
+        response: The resource that the server returned.
+        sent: The request payload; it must hold only what the caller asked for.
+        resource: Name of the resource for the message, e.g. "Work package".
+        outcome: What happened to the resource ("created" or "updated").
+        schema: The form schema, which gives the types of the custom fields.
 
     Raises:
-        ValueError: If a supplied field is present in the response but empty,
-            indicating the write was silently dropped by OpenProject.
-            Fields absent from the response entirely emit a warning instead
-            of raising, since absence may reflect a schema/type mismatch
-            rather than a write failure.
+        ValueNotStoredError: Names each field, the value sent and the value stored.
     """
-    if not custom_fields:
-        return
-    dropped = []
-    for cf_name, intended in custom_fields.items():
-        actual = response.get(cf_name)
-        if actual is None:
-            # Field not present in response at all — possibly not enabled for
-            # this type/project, or a schema mismatch.  Warn but don't fail
-            # hard since it may be intentional (field disabled after creation).
-            logger.warning(
-                "custom field %s not present in %s response; "
-                "it may not be enabled for this work-package type/project.",
-                cf_name,
-                operation,
-            )
+    problems = []
+    date_hint = ""
+    for name, value in sent.items():
+        if name in ("lockVersion", "_links"):
             continue
-        # Determine the intended non-empty value for comparison.
-        if isinstance(intended, dict):
-            intended_raw = intended.get("raw", "")
-        else:
-            intended_raw = str(intended) if intended is not None else ""
-        if not intended_raw:
-            continue  # caller wrote empty — nothing to verify
-        # Determine what the response reports.
-        if isinstance(actual, dict):
-            actual_raw = actual.get("raw", "")
-        else:
-            actual_raw = str(actual) if actual is not None else ""
-        if not actual_raw:
-            dropped.append(
-                f"{cf_name}: intended {intended_raw!r} but response shows empty value "
-                f"(OpenProject silently dropped the write — check that the field "
-                f"format matches the value shape and that the field is enabled for "
-                f"this work-package type and project)."
-            )
-    if dropped:
-        raise ValueError(
-            f"custom field {operation} verification failed — " + "; ".join(dropped)
+        stored = response.get(name, response.get(_DATE_COUNTERPART.get(name, name)))
+        field_type = _BUILT_IN_TYPES.get(name) or (schema or {}).get(name, {}).get(
+            "type"
         )
+        if not _is_stored(value, stored, field_type):
+            if name in _DATE_COUNTERPART:
+                date_hint = (
+                    " OpenProject derives the dates of an automatically scheduled "
+                    "parent or successor, and moves dates off non-working days."
+                )
+            problems.append(
+                f"{name}: asked for {_describe(value)}, stored {_describe(stored)}"
+            )
+    stored_links = response.get("_links", {})
+    for name, link in sent.get("_links", {}).items():
+        stored_link = stored_links.get(name)
+        if not _same_ids(_link_ids(link), _link_ids(stored_link)):
+            problems.append(
+                f"{name}: asked for {_describe_link(link)}, "
+                f"stored {_describe_link(stored_link)}"
+            )
+    if problems:
+        raise ValueNotStoredError(
+            f"{resource} #{response.get('id')} was {outcome}, but OpenProject did "
+            f"not store every value. {'; '.join(problems)}. The other values were "
+            f"saved.{date_hint} Do not repeat the call; correct "
+            f"#{response.get('id')} if necessary."
+        )
+
+
+def _require_allowed_links(links: dict, schema: dict) -> None:
+    """Raise if the form does not allow a type, status or priority.
+
+    OpenProject replaces such a value with the default when it creates a work
+    package.
+    """
+    for name in ("type", "status", "priority"):
+        allowed = schema.get(name, {}).get("_embedded", {}).get("allowedValues")
+        if name not in links or allowed is None:
+            continue
+        requested = _link_ids(links[name])
+        if requested not in [[str(value["id"])] for value in allowed]:
+            options = ", ".join(f"{v['name']} (id {v['id']})" for v in allowed)
+            raise ValueError(
+                f"Nothing was written. {name} id {requested[0]} is not allowed for a "
+                f"new work package of this project and type. Allowed: {options}."
+            )
 
 
 class OpenProjectClient:
@@ -538,13 +632,16 @@ class OpenProjectClient:
         # Get form with initial payload
         form = await self._request("POST", "/work_packages/form", form_payload)
 
-        # Use form payload and add additional fields
-        payload = form.get("payload", form_payload)
-        payload["lockVersion"] = form.get("lockVersion", 0)
+        schema = form.get("_embedded", {}).get("schema", {})
+        payload = form_payload
 
         # Add optional fields
         if "description" in data:
             payload["description"] = {"raw": data["description"]}
+        if "status_id" in data:
+            payload["_links"]["status"] = {
+                "href": f"/api/v3/statuses/{data['status_id']}"
+            }
         if "priority_id" in data:
             if "_links" not in payload:
                 payload["_links"] = {}
@@ -568,20 +665,20 @@ class OpenProjectClient:
         if "date" in data:
             payload["date"] = data["date"]
 
-        # Custom fields: merge validated customField<N> keys as top-level payload
-        # entries.  Pass the form schema so Formattable fields are auto-wrapped
-        # correctly — on create the payload has no existing values to infer from,
-        # so the schema's declared type is the only reliable signal.
-        _merge_custom_fields(
-            payload,
-            data.get("custom_fields"),
-            reference=payload,
-            schema=form.get("_embedded", {}).get("schema", {}),
-        )
+        payload.update(_prepare_custom_fields(data.get("custom_fields"), schema))
+        _require_allowed_links(payload["_links"], schema)
+        if (
+            "date" in schema
+            and {"startDate", "dueDate"} <= payload.keys()
+            and payload["startDate"] != payload["dueDate"]
+        ):
+            raise ValueError(
+                "Nothing was written. A milestone has one date: startDate and dueDate "
+                "must be equal."
+            )
 
-        # Create work package
         result = await self._request("POST", "/work_packages", payload)
-        _verify_custom_fields(result, data.get("custom_fields"), "create")
+        _verify_stored(result, payload, "Work package", "created", schema)
         return result
 
     async def get_types(self, project_id: int | None = None) -> dict:
@@ -913,40 +1010,21 @@ class OpenProjectClient:
         if "date" in data:
             payload["date"] = data["date"]
 
-        # Custom fields: merge validated customField<N> keys as top-level entries.
-        # Fetch the WP form schema so Formattable fields are auto-wrapped by their
-        # declared type — current_wp only reveals the type when the field already
-        # has a {"raw": ...} value, so an empty long-text field would otherwise be
-        # forwarded as a bare string and silently dropped.
-        cf_schema: dict = {}
+        schema: dict = {}
         if data.get("custom_fields"):
-            try:
-                # The /form endpoint is optimistic-locked and 409s without the
-                # current lockVersion, so pass it through.
-                wp_form = await self._request(
-                    "POST",
-                    f"/work_packages/{work_package_id}/form",
-                    {"lockVersion": lock_version},
-                )
-                cf_schema = wp_form.get("_embedded", {}).get("schema", {})
-            except Exception as e:
-                logger.debug(
-                    "could not fetch WP %s form schema for custom-field typing: %s",
-                    work_package_id,
-                    e,
-                )
-        _merge_custom_fields(
-            payload,
-            data.get("custom_fields"),
-            reference=current_wp,
-            schema=cf_schema,
-        )
+            form_payload: dict[str, Any] = {"lockVersion": lock_version}
+            if "type_id" in data:
+                form_payload["_links"] = {"type": payload["_links"]["type"]}
+            form = await self._request(
+                "POST", f"/work_packages/{work_package_id}/form", form_payload
+            )
+            schema = form.get("_embedded", {}).get("schema", {})
+            payload.update(_prepare_custom_fields(data["custom_fields"], schema))
 
         result = await self._request(
             "PATCH", f"/work_packages/{work_package_id}", payload
         )
-        _verify_custom_fields(result, data.get("custom_fields"), "update")
-        _verify_cleared(result, payload)
+        _verify_stored(result, payload, "Work package", "updated", schema)
         return result
 
     async def delete_work_package(self, work_package_id: int) -> bool:

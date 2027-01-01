@@ -43,7 +43,7 @@ def _client(current_status_id, allowed_status_ids):
                     }
                 }
             }
-        return {"id": 1, "subject": "ok"}  # the PATCH
+        return {**data, "id": 1}
 
     c._request = fake_request  # type: ignore[assignment]
     return c, calls
