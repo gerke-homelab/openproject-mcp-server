@@ -17,13 +17,28 @@ from src.tools.memberships import (
     create_membership,
     update_membership,
 )
+from src.tools.projects import (
+    AddSubprojectInput,
+    CreateProjectInput,
+    UpdateProjectInput,
+    add_subproject,
+    create_project,
+    get_project,
+    get_subprojects,
+    list_projects,
+    update_project,
+)
 from src.tools.relations import (
     CreateRelationInput,
     UpdateRelationInput,
     create_work_package_relation,
     update_work_package_relation,
 )
-from src.tools.users import UpdateMyPreferencesInput
+from src.tools.users import (
+    UpdateMyPreferencesInput,
+    get_my_preferences,
+    update_my_preferences,
+)
 from src.tools.versions import CreateVersionInput, create_version
 from src.tools.work_packages import (
     CreateWorkPackageInput,
@@ -33,7 +48,7 @@ from src.tools.work_packages import (
 )
 
 
-async def _run(tool, argument, response=None):
+async def _run(tool, argument, response=None, **options):
     client = OpenProjectClient(base_url="https://op.test", api_key="k")
     calls = []
 
@@ -44,7 +59,7 @@ async def _run(tool, argument, response=None):
     client._request = fake_request  # type: ignore[assignment]
     module = importlib.import_module(tool.__module__)
     with patch.object(module, "get_client", return_value=client):
-        text = await tool(argument)
+        text = await tool(argument, **options)
     writes = [c for c in calls if c[0] != "GET" and not c[1].endswith("/form")]
     return text, writes
 
@@ -179,5 +194,296 @@ async def test_lag_is_sent_for_scheduling_relations(relation_type):
     assert updated[0][2]["lag"] == 3
 
 
-def test_preferences_do_not_offer_a_field_that_the_api_lacks():
-    assert "wants_newsletters" not in UpdateMyPreferencesInput.model_fields
+@pytest.mark.parametrize("field", ["wants_newsletters", "comment_sort_descending"])
+def test_preferences_do_not_offer_a_field_that_the_api_does_not_store(field):
+    assert field not in UpdateMyPreferencesInput.model_fields
+
+
+PROJECT_WRITES = [
+    (create_project, CreateProjectInput, {"name": "p", "identifier": "p"}),
+    (update_project, UpdateProjectInput, {"project_id": 42}),
+]
+
+
+@pytest.mark.parametrize(("tool", "model", "required"), PROJECT_WRITES)
+async def test_project_status_is_sent_as_a_link(tool, model, required):
+    argument = model(**required, status="at_risk", status_explanation="late")
+    link = {"href": "/api/v3/project_statuses/at_risk", "title": "At risk"}
+    text, writes = await _run(
+        tool,
+        argument,
+        {
+            "name": "p",
+            "identifier": "p",
+            "statusExplanation": {"raw": "late"},
+            "_links": {"status": link},
+        },
+    )
+    payload = writes[0][2]
+    assert payload["_links"]["status"] == {"href": link["href"]}
+    assert payload["statusExplanation"] == {"raw": "late"}
+    assert "status" not in payload
+    assert "✅" in text
+    assert "**Status**: At risk" in text
+
+
+@pytest.mark.parametrize(("tool", "model", "required"), PROJECT_WRITES)
+def test_unknown_project_status_is_refused_with_the_valid_values(tool, model, required):
+    with pytest.raises(ValidationError) as error:
+        model(**required, status="active")
+    for status in (
+        "on_track",
+        "at_risk",
+        "off_track",
+        "not_started",
+        "finished",
+        "discontinued",
+    ):
+        assert status in str(error.value)
+
+
+async def test_null_clears_the_optional_fields_of_a_project():
+    text, writes = await _run(
+        update_project,
+        UpdateProjectInput(
+            project_id=42,
+            status=None,
+            status_explanation=None,
+            description=None,
+            parent_id=None,
+        ),
+    )
+    assert writes[0][2] == {
+        "lockVersion": 0,
+        "description": {"raw": None},
+        "statusExplanation": {"raw": None},
+        "_links": {"status": {"href": None}, "parent": {"href": None}},
+    }
+    assert "✅" in text
+
+
+@pytest.mark.parametrize("field", ["name", "identifier", "public"])
+def test_null_is_refused_for_a_project_field_that_cannot_be_cleared(field):
+    with pytest.raises(ValidationError, match=f"{field} cannot be null"):
+        UpdateProjectInput(project_id=42, **{field: None})
+
+
+def test_update_project_schema_does_not_offer_null_as_a_default():
+    for name, prop in UpdateProjectInput.model_json_schema()["properties"].items():
+        assert prop.get("default", ...) is not None, name
+
+
+@pytest.mark.parametrize(("tool", "model", "required"), PROJECT_WRITES)
+async def test_project_value_that_is_not_stored_is_an_error(tool, model, required):
+    text, writes = await _run(
+        tool,
+        model(**required, status="finished", public=True),
+        {"name": "p", "identifier": "p", "public": False},
+    )
+    assert len(writes) == 1
+    assert "Project #42 was" in text
+    assert "status: asked for id finished, stored nothing" in text
+    assert "public: asked for True, stored False" in text
+    assert "Failed to" not in text
+    assert "✅" not in text
+
+
+@pytest.mark.parametrize(
+    ("link", "shown"),
+    [
+        (
+            {"href": "/api/v3/project_statuses/on_track", "title": "On track"},
+            "On track",
+        ),
+        ({"href": None}, "not set"),
+    ],
+)
+async def test_read_tools_show_the_project_status(link, shown):
+    project = {
+        "id": 42,
+        "name": "p",
+        "active": True,
+        "statusExplanation": {"raw": "all good"},
+        "_links": {"status": link},
+    }
+    listing = {"_embedded": {"elements": [project]}}
+    detail, _ = await _run(get_project, 42, project)
+    children, _ = await _run(get_subprojects, 42, listing)
+    flat, _ = await _run(list_projects, True, listing)
+    with_tree, _ = await _run(list_projects, True, listing, show_hierarchy=True)
+    assert f"**Status**: {shown}" in detail
+    assert "all good" in detail
+    for text in (children, flat, with_tree):
+        assert f"Status: {shown}" in text
+        assert "Active: Yes" in text
+    assert "**Active**: Yes" in detail
+
+
+async def test_pause_reminders_is_sent_as_an_object():
+    stored = {"enabled": True, "firstDay": "2035-01-01", "lastDay": "2035-01-02"}
+    text, writes = await _run(
+        update_my_preferences,
+        UpdateMyPreferencesInput(
+            pause_reminders={
+                "enabled": True,
+                "first_day": "2035-01-01",
+                "last_day": "2035-01-02",
+            }
+        ),
+        {"pauseReminders": stored},
+    )
+    assert writes[0][2] == {"pauseReminders": stored}
+    assert "Paused from 2035-01-01 to 2035-01-02" in text
+
+
+async def test_end_of_the_reminder_pause_needs_no_dates():
+    text, writes = await _run(
+        update_my_preferences,
+        UpdateMyPreferencesInput(pause_reminders={"enabled": False}),
+        {"pauseReminders": {"enabled": False}},
+    )
+    assert writes[0][2] == {"pauseReminders": {"enabled": False}}
+    assert "✅" in text
+    assert "Paused" not in text
+
+
+@pytest.mark.parametrize(
+    "pause",
+    [
+        True,
+        {"enabled": True},
+        {"enabled": True, "first_day": "2035-01-01"},
+        {"enabled": False, "first_day": "2035-01-01"},
+        {"enabled": False, "last_day": "2035-01-01"},
+        {"enabled": True, "first_day": "2035-01-02", "last_day": "2035-01-01"},
+        {"enabled": True, "first_day": "soon", "last_day": "later"},
+    ],
+)
+def test_invalid_reminder_pause_is_refused(pause):
+    with pytest.raises(ValidationError):
+        UpdateMyPreferencesInput(pause_reminders=pause)
+
+
+@pytest.mark.parametrize(
+    ("pause", "shown"),
+    [
+        ({"enabled": False}, False),
+        ({"enabled": True, "firstDay": "2035-01-01", "lastDay": "2035-01-02"}, True),
+    ],
+)
+async def test_read_tool_shows_only_an_enabled_reminder_pause(pause, shown):
+    client = OpenProjectClient(base_url="https://op.test", api_key="k")
+
+    async def fake_request(method, endpoint, data=None):
+        return {"pauseReminders": pause}
+
+    client._request = fake_request  # type: ignore[assignment]
+    with patch("src.tools.users.get_client", return_value=client):
+        text = await get_my_preferences()
+    assert ("Paused from 2035-01-01 to 2035-01-02" in text) is shown
+    assert ("Paused" in text) is shown
+
+
+@pytest.mark.parametrize(
+    ("fields", "sent"),
+    [
+        ({"time_zone": "Europe/Berlin"}, {"timeZone": "Europe/Berlin"}),
+        ({"warn_on_leaving_unsaved": False}, {"warnOnLeavingUnsaved": False}),
+        ({"auto_hide_popups": False}, {"autoHidePopups": False}),
+    ],
+)
+async def test_preference_is_sent_under_its_api_name(fields, sent):
+    text, writes = await _run(
+        update_my_preferences, UpdateMyPreferencesInput(**fields), sent
+    )
+    assert writes == [("PATCH", "/my_preferences", sent)]
+    assert "✅" in text
+
+
+async def test_preference_that_is_not_stored_is_an_error():
+    text, _ = await _run(
+        update_my_preferences,
+        UpdateMyPreferencesInput(auto_hide_popups=True),
+        {"id": None, "autoHidePopups": False},
+    )
+    assert "autoHidePopups: asked for True, stored False" in text
+    assert "#None" not in text
+    assert "Failed to" not in text
+    assert "✅" not in text
+
+
+async def test_empty_preferences_update_is_refused_before_the_write():
+    text, writes = await _run(update_my_preferences, UpdateMyPreferencesInput())
+    assert "No fields provided" in text
+    assert writes == []
+
+
+def test_empty_time_zone_is_refused():
+    with pytest.raises(ValidationError):
+        UpdateMyPreferencesInput(time_zone="")
+
+
+PROJECT_INPUTS = [
+    (create_project, CreateProjectInput, {"name": "p", "identifier": "p"}),
+    (add_subproject, AddSubprojectInput, {"name": "p", "identifier": "p"}),
+    (update_project, UpdateProjectInput, {"project_id": 42}),
+]
+
+
+@pytest.mark.parametrize(("tool", "model", "required"), PROJECT_INPUTS)
+async def test_project_parent_is_sent_as_a_project_link(tool, model, required):
+    _, writes = await _run(tool, model(**required, parent_id=7), {"active": True})
+    assert writes[0][2]["_links"]["parent"] == {"href": "/api/v3/projects/7"}
+
+
+async def test_subproject_value_that_is_not_stored_is_an_error():
+    text, writes = await _run(
+        add_subproject,
+        AddSubprojectInput(parent_id=7, name="p", identifier="p", public=True),
+        {"active": True, "name": "p", "identifier": "p", "public": False},
+    )
+    assert len(writes) == 1
+    assert "Project #42 was created" in text
+    assert "public: asked for True, stored False" in text
+    assert "Failed to" not in text
+
+
+@pytest.mark.parametrize(
+    ("stored", "success"), [("late\n\n *why* ", True), ("old text", False)]
+)
+@pytest.mark.parametrize(("tool", "model", "required"), PROJECT_WRITES)
+async def test_status_explanation_is_compared_by_its_raw_text(
+    tool, model, required, stored, success
+):
+    explanation = {"format": "markdown", "raw": stored, "html": "<p>x</p>"}
+    text, _ = await _run(
+        tool,
+        model(**required, status_explanation="late\n\n *why* "),
+        {"name": "p", "identifier": "p", "statusExplanation": explanation},
+    )
+    assert ("✅" in text) is success
+    assert ("statusExplanation: asked for" in text) is not success
+
+
+@pytest.mark.parametrize(("tool", "model", "required"), PROJECT_WRITES)
+async def test_project_name_is_sent_as_the_api_stores_it(tool, model, required):
+    text, writes = await _run(
+        tool,
+        model(**{**required, "name": "  my \t project "}),
+        {"name": "my project", "identifier": "p"},
+    )
+    assert writes[0][2]["name"] == "my project"
+    assert "✅" in text
+
+
+@pytest.mark.parametrize("identifier", ["a\u200bb", "a b", "a\n", "a.b", "\u00e9"])
+@pytest.mark.parametrize(("tool", "model", "required"), PROJECT_INPUTS)
+def test_invalid_project_identifier_is_refused(tool, model, required, identifier):
+    fields = {"parent_id": 7, **required, "identifier": identifier}
+    with pytest.raises(ValidationError, match="identifier"):
+        model(**fields)
+
+
+@pytest.mark.parametrize("identifier", ["my-project_1", "PROJ_1"])
+def test_classic_and_semantic_project_identifiers_are_accepted(identifier):
+    assert UpdateProjectInput(project_id=1, identifier=identifier)

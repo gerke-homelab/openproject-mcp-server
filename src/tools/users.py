@@ -1,12 +1,15 @@
 """User and role management tools."""
 
-from pydantic import Field
+from datetime import date
+
+from pydantic import Field, model_validator
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
 from src.utils.formatting import (
     format_error,
+    format_failure,
     format_incomplete,
     format_page_footer,
     format_success,
@@ -48,21 +51,36 @@ class UpdateUserInput(ToolInput):
     )
 
 
+class PauseRemindersInput(ToolInput):
+    """A pause of the daily reminders; give both days, or none to end it."""
+
+    enabled: bool
+    first_day: date | None = None
+    last_day: date | None = None
+
+    @model_validator(mode="after")
+    def _require_date_range(self) -> "PauseRemindersInput":
+        if (self.first_day is None) != (self.last_day is None):
+            raise ValueError("give both first_day and last_day, or neither")
+        if self.enabled and self.first_day is None:
+            raise ValueError("first_day and last_day are required to pause reminders")
+        if self.first_day and self.last_day and self.last_day < self.first_day:
+            raise ValueError("last_day must not be before first_day")
+        return self
+
+
 class UpdateMyPreferencesInput(ToolInput):
     """Input for updating the authenticated user's preferences."""
 
     time_zone: str | None = Field(
-        None, description="IANA timezone (e.g. 'America/New_York')"
-    )
-    comment_sort_descending: bool | None = Field(
-        None, description="Sort comments newest-first"
+        None, description="IANA timezone (e.g. 'America/New_York')", min_length=1
     )
     warn_on_leaving_unsaved: bool | None = Field(
         None, description="Warn before leaving unsaved changes"
     )
     auto_hide_popups: bool | None = Field(None, description="Auto-hide flash messages")
-    pause_reminders: bool | None = Field(
-        None, description="Pause all reminder notifications"
+    pause_reminders: PauseRemindersInput | None = Field(
+        None, description="Pause daily reminders for a range of days"
     )
 
 
@@ -437,6 +455,16 @@ async def update_user(input: UpdateUserInput) -> str:
         return format_error(f"Failed to update user #{input.user_id}: {e!s}")
 
 
+def _format_reminder_pause(prefs: dict) -> str:
+    pause = prefs.get("pauseReminders") or {}
+    if not pause.get("enabled"):
+        return ""
+    return (
+        f"**Reminders**: Paused from {pause.get('firstDay')} "
+        f"to {pause.get('lastDay')}\n"
+    )
+
+
 @tracked_tool(tags={"read", "preferences", "preferences-read", "get_my_preferences"})
 async def get_my_preferences() -> str:
     """Get the authenticated user's notification and UI preferences.
@@ -456,8 +484,7 @@ async def get_my_preferences() -> str:
         text += (
             f"**Auto-hide popups**: {'Yes' if prefs.get('autoHidePopups') else 'No'}\n"
         )
-        if prefs.get("pauseReminders"):
-            text += "**Reminders**: Paused\n"
+        text += _format_reminder_pause(prefs)
         if prefs.get("dailyReminders"):
             dr = prefs["dailyReminders"]
             if dr.get("enabled"):
@@ -488,22 +515,27 @@ async def update_my_preferences(input: UpdateMyPreferencesInput) -> str:
         data: dict = {}
         if input.time_zone is not None:
             data["timeZone"] = input.time_zone
-        if input.comment_sort_descending is not None:
-            data["commentSortDescending"] = input.comment_sort_descending
         if input.warn_on_leaving_unsaved is not None:
             data["warnOnLeavingUnsaved"] = input.warn_on_leaving_unsaved
         if input.auto_hide_popups is not None:
             data["autoHidePopups"] = input.auto_hide_popups
         if input.pause_reminders is not None:
-            data["pauseReminders"] = input.pause_reminders
+            pause = input.pause_reminders
+            data["pauseReminders"] = {"enabled": pause.enabled}
+            if pause.first_day:
+                data["pauseReminders"]["firstDay"] = pause.first_day.isoformat()
+            if pause.last_day:
+                data["pauseReminders"]["lastDay"] = pause.last_day.isoformat()
+
+        if not data:
+            return format_error("No fields provided to update")
 
         prefs = await client.update_my_preferences(data)
         text = format_success("Preferences updated.\n\n")
         if prefs.get("timeZone"):
             text += f"**Time Zone**: {prefs['timeZone']}\n"
-        if prefs.get("pauseReminders"):
-            text += "**Reminders**: Paused\n"
+        text += _format_reminder_pause(prefs)
         return text
 
     except Exception as e:
-        return format_error(f"Failed to update preferences: {e!s}")
+        return format_failure("update preferences", e)

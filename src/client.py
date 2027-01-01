@@ -136,7 +136,12 @@ def _prepare_custom_fields(custom_fields: dict | None, schema: dict) -> dict:
     return prepared
 
 
-def _link_to(collection: str, resource_id: int | None) -> dict[str, str | None]:
+def _collapse_spaces(name: str) -> str:
+    """Trim a project name and collapse its whitespace, as OpenProject stores it."""
+    return " ".join(name.split())
+
+
+def _link_to(collection: str, resource_id: int | str | None) -> dict[str, str | None]:
     """Build a HAL link to a resource; an ID of None builds the link that clears it."""
     if resource_id is None:
         return {"href": None}
@@ -306,11 +311,13 @@ def _verify_stored(
                 f"stored {_describe_link(stored_link)}"
             )
     if problems:
+        if response.get("id") is not None:
+            resource = f"{resource} #{response['id']}"
         raise ValueNotStoredError(
-            f"{resource} #{response.get('id')} was {outcome}, but OpenProject did "
+            f"{resource} was {outcome}, but OpenProject did "
             f"not store every value. {'; '.join(problems)}. The other values were "
-            f"saved.{date_hint} Do not repeat the call; correct "
-            f"#{response.get('id')} if necessary."
+            f"saved.{date_hint} Do not repeat the call; correct the "
+            f"stored values if necessary."
         )
 
 
@@ -1367,27 +1374,29 @@ class OpenProjectClient:
             Dict: Created project data
         """
         # Prepare payload
-        payload = {}
+        payload: dict[str, Any] = {}
 
         # Set required fields
         if "name" in data:
-            payload["name"] = data["name"]
+            payload["name"] = _collapse_spaces(data["name"])
         if "identifier" in data:
             payload["identifier"] = data["identifier"]
         if "description" in data:
             payload["description"] = {"raw": data["description"]}
         if "public" in data:
             payload["public"] = data["public"]
+        if "status_explanation" in data:
+            payload["statusExplanation"] = {"raw": data["status_explanation"]}
         if "status" in data:
-            payload["status"] = data["status"]
+            payload["_links"] = {"status": _link_to("project_statuses", data["status"])}
         if "parent_id" in data:
             if "_links" not in payload:
                 payload["_links"] = {}
-            payload["_links"]["parent"] = {
-                "href": f"/api/v3/projects/{data['parent_id']}"
-            }
+            payload["_links"]["parent"] = _link_to("projects", data["parent_id"])
 
-        return await self._request("POST", "/projects", payload)
+        result = await self._request("POST", "/projects", payload)
+        _verify_stored(result, payload, "Project", "created")
+        return result
 
     async def update_project(self, project_id: int, data: dict) -> dict:
         """
@@ -1408,27 +1417,29 @@ class OpenProjectClient:
             lock_version = 0
 
         # Prepare payload with lock version
-        payload = {"lockVersion": lock_version}
+        payload: dict[str, Any] = {"lockVersion": lock_version}
 
         # Add fields to update
         if "name" in data:
-            payload["name"] = data["name"]
+            payload["name"] = _collapse_spaces(data["name"])
         if "identifier" in data:
             payload["identifier"] = data["identifier"]
         if "description" in data:
             payload["description"] = {"raw": data["description"]}
         if "public" in data:
             payload["public"] = data["public"]
+        if "status_explanation" in data:
+            payload["statusExplanation"] = {"raw": data["status_explanation"]}
         if "status" in data:
-            payload["status"] = data["status"]
+            payload["_links"] = {"status": _link_to("project_statuses", data["status"])}
         if "parent_id" in data:
             if "_links" not in payload:
                 payload["_links"] = {}
-            payload["_links"]["parent"] = {
-                "href": f"/api/v3/projects/{data['parent_id']}"
-            }
+            payload["_links"]["parent"] = _link_to("projects", data["parent_id"])
 
-        return await self._request("PATCH", f"/projects/{project_id}", payload)
+        result = await self._request("PATCH", f"/projects/{project_id}", payload)
+        _verify_stored(result, payload, "Project", "updated")
+        return result
 
     async def delete_project(self, project_id: int) -> bool:
         """
@@ -2346,7 +2357,6 @@ class OpenProjectClient:
         payload: dict = {}
         for field in (
             "timeZone",
-            "commentSortDescending",
             "warnOnLeavingUnsaved",
             "autoHidePopups",
             "pauseReminders",
@@ -2357,7 +2367,9 @@ class OpenProjectClient:
             payload["dailyReminders"] = data["daily_reminders"]
         if "immediate_reminders" in data:
             payload["immediateReminders"] = data["immediate_reminders"]
-        return await self._request("PATCH", "/my_preferences", payload)
+        result = await self._request("PATCH", "/my_preferences", payload)
+        _verify_stored(result, payload, "The preferences record", "updated")
+        return result
 
     # ── Phase F: documents ──────────────────────────────────────────────────
 
