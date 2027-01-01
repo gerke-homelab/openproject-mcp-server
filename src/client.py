@@ -14,7 +14,7 @@ import re
 import ssl
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
 from typing import Any, ClassVar
@@ -69,8 +69,8 @@ def _retry_after_seconds(value: str) -> float | None:
         try:
             date = parsedate_to_datetime(value)
             if date.tzinfo is None:
-                date = date.replace(tzinfo=timezone.utc)
-            seconds = (date - datetime.now(timezone.utc)).total_seconds()
+                date = date.replace(tzinfo=UTC)
+            seconds = (date - datetime.now(UTC)).total_seconds()
         except (TypeError, ValueError, OverflowError):
             return None
     return max(0.0, seconds) if math.isfinite(seconds) else None
@@ -601,9 +601,7 @@ class OpenProjectClient:
                         logger.debug(f"Response status: {response.status}")
                 except (TimeoutError, aiohttp.ClientError) as e:
                     label = (
-                        "Timeout"
-                        if isinstance(e, asyncio.TimeoutError)
-                        else "Network error"
+                        "Timeout" if isinstance(e, TimeoutError) else "Network error"
                     )
                     failure = f"{label} accessing {safe_url}: {self._without_credentials(str(e))}"
                 else:
