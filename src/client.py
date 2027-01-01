@@ -827,7 +827,7 @@ class OpenProjectClient:
                 is_late = delay + min_seconds >= limit.remaining()
                 if is_last or is_late:
                     limit.last_failure = failure
-                    if not is_last:
+                    if not is_last or limit.remaining() <= 0:
                         note += f"\n\n{limit.explain()}"
                     logger.error(f"{method} {safe_url} failed: {failure}{note}")
                     raise Exception(f"{failure}{note}")

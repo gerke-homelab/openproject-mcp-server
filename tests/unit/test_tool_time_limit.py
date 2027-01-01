@@ -244,6 +244,24 @@ async def test_error_names_the_limit_of_one_attempt_if_that_was_hit(monkeypatch)
     assert "used up" not in text
 
 
+async def test_last_attempt_that_uses_up_the_limit_names_the_limit():
+    failures = [(503, "")] * (OpenProjectClient._MAX_RETRIES - 2)
+    answers = [HANG, *failures, HANG]
+    async with openproject(lambda method, path: answers.pop(0)) as (client, _requests):
+        text = str(await failure_of(client, "GET", "/items", 4))
+    assert answers == []
+    assert "time limit of 4 s for one tool call is used up" in text
+    assert "OPENPROJECT_MCP_TOOL_TIMEOUT" in text
+
+
+async def test_last_attempt_that_leaves_time_does_not_blame_the_limit():
+    async with openproject(lambda method, path: (503, "")) as (client, requests):
+        text = str(await failure_of(client, "GET", "/items", LONG_LIMIT))
+    assert len(requests) == OpenProjectClient._MAX_RETRIES
+    assert "API Error 503" in text
+    assert "time limit" not in text
+
+
 async def test_time_in_an_error_is_never_zero_seconds(monkeypatch):
     monkeypatch.setattr(OpenProjectClient, "_MAX_RETRIES", 1)
     async with openproject(lambda method, path: HANG) as (client, _requests):
