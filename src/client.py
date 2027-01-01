@@ -23,6 +23,8 @@ from urllib.parse import quote, urljoin, urlsplit
 import aiohttp
 import truststore
 
+from src.utils.id_filters import ID_LIST_SHAPE
+
 # Configure logging
 logger = logging.getLogger(__name__)
 
@@ -34,6 +36,8 @@ __version__ = "3.0.0"
 # merging so a stray/typo'd key (e.g. "subject", "lockVersion") can't silently
 # overwrite a real top-level work-package property.
 _CUSTOM_FIELD_KEY = re.compile(r"^customField\d+$")
+
+_INVALID_QUERY = "urn:openproject-org:api:v3:errors:InvalidQuery"
 
 
 _PAGE_SIZE = 1000
@@ -93,6 +97,19 @@ def without_credentials(text: str, *configured_urls: str | None) -> str:
 
 class ValueNotStoredError(ValueError):
     """A write succeeded, but the server did not store every value that was sent."""
+
+
+class OpenProjectAPIError(Exception):
+    """OpenProject refused the request (4xx, not 429), so a write changed nothing."""
+
+    def __init__(self, message: str, response_text: str):
+        super().__init__(message)
+        self.response_text = response_text
+
+    @property
+    def is_invalid_query(self) -> bool:
+        """Whether OpenProject refused the query, alone or among several errors."""
+        return _INVALID_QUERY in self.response_text
 
 
 class UnconfirmedWriteError(Exception):
@@ -551,6 +568,7 @@ class OpenProjectClient:
             Dict: Response data from the API
 
         Raises:
+            OpenProjectAPIError: If OpenProject refused the request
             UnconfirmedWriteError: If a write was sent and its result is not known
             Exception: If the request fails
         """
@@ -590,6 +608,7 @@ class OpenProjectClient:
             build_content: Returns the headers and body arguments for one attempt
 
         Raises:
+            OpenProjectAPIError: If OpenProject refused the request
             UnconfirmedWriteError: If a write was sent and its result is not known
             Exception: If the request fails
         """
@@ -666,7 +685,7 @@ class OpenProjectClient:
                             f"OPENPROJECT_URL."
                         )
                 if is_refused and status != 429 and (is_write or body is not None):
-                    raise Exception(failure)
+                    raise OpenProjectAPIError(failure, body or "")
                 if is_write and not delivery.reached_server:
                     failure += "\n\nThe request was not sent. Nothing was written."
 
@@ -809,12 +828,16 @@ class OpenProjectClient:
             query = f"filters={quote(filters)}&{query}"
         if page_size:
             page = _offset_to_page(offset or 0, page_size)
-            return await self._request("GET", f"{endpoint}?{query}&offset={page}")
+            return await self._get_filtered(
+                f"{endpoint}?{query}&offset={page}", filters
+            )
 
         elements: list[dict] = []
         page = 1
         while True:
-            result = await self._request("GET", f"{endpoint}?{query}&offset={page}")
+            result = await self._get_filtered(
+                f"{endpoint}?{query}&offset={page}", filters
+            )
             batch = result.get("_embedded", {}).get("elements", [])
             elements.extend(batch)
             total = result.get("total", len(elements))
@@ -849,6 +872,54 @@ class OpenProjectClient:
         """
         return await self._get_collection("/projects", filters, offset, page_size)
 
+    async def _get_filtered(self, endpoint: str, filters: str | None) -> dict:
+        """Run a filtered GET; a refusal names the filters that were sent."""
+        try:
+            return await self._request("GET", endpoint)
+        except OpenProjectAPIError as e:
+            if not filters or not e.is_invalid_query:
+                raise
+            raise OpenProjectAPIError(
+                f"{e}\n\nFilters sent: {filters}\n"
+                "Each ID must exist (see the list_* tool for its kind). "
+                f"Parameters that end in _ids take {ID_LIST_SHAPE}. "
+                "Dates take YYYY-MM-DD.",
+                e.response_text,
+            ) from e
+
+    async def _query_work_packages(
+        self,
+        endpoint: str,
+        filters: str | None,
+        offset: int | None,
+        page_size: int | None,
+    ) -> dict:
+        """Run a work-package query and return one page of it."""
+        # Build query parameters
+        query_params = []
+        if filters:
+            encoded_filters = quote(filters)
+            query_params.append(f"filters={encoded_filters}")
+        # OpenProject's `offset` param is a 1-based page number, not a row index.
+        page = _offset_to_page(offset, page_size)
+        if page is not None:
+            query_params.append(f"offset={page}")
+        if page_size is not None:
+            query_params.append(f"pageSize={page_size}")
+
+        if query_params:
+            endpoint += "?" + "&".join(query_params)
+
+        result = await self._get_filtered(endpoint, filters)
+
+        # Ensure proper response structure
+        if "_embedded" not in result:
+            result["_embedded"] = {"elements": []}
+        elif "elements" not in result.get("_embedded", {}):
+            result["_embedded"]["elements"] = []
+
+        return result
+
     async def get_work_packages(
         self,
         project_id: int | None = None,
@@ -873,30 +944,7 @@ class OpenProjectClient:
         else:
             endpoint = "/work_packages"
 
-        # Build query parameters
-        query_params = []
-        if filters:
-            encoded_filters = quote(filters)
-            query_params.append(f"filters={encoded_filters}")
-        # OpenProject's `offset` param is a 1-based page number, not a row index.
-        page = _offset_to_page(offset, page_size)
-        if page is not None:
-            query_params.append(f"offset={page}")
-        if page_size is not None:
-            query_params.append(f"pageSize={page_size}")
-
-        if query_params:
-            endpoint += "?" + "&".join(query_params)
-
-        result = await self._request("GET", endpoint)
-
-        # Ensure proper response structure
-        if "_embedded" not in result:
-            result["_embedded"] = {"elements": []}
-        elif "elements" not in result.get("_embedded", {}):
-            result["_embedded"]["elements"] = []
-
-        return result
+        return await self._query_work_packages(endpoint, filters, offset, page_size)
 
     async def create_work_package(self, data: dict) -> dict:
         """
@@ -1863,25 +1911,9 @@ class OpenProjectClient:
                 [{"parent": {"operator": "=", "values": [str(parent_id)]}}]
             )
 
-        # Build query parameters
-        query_params = [f"filters={quote(filters)}"]
-        # OpenProject's `offset` param is a 1-based page number, not a row index.
-        page = _offset_to_page(offset, page_size)
-        if page is not None:
-            query_params.append(f"offset={page}")
-        if page_size is not None:
-            query_params.append(f"pageSize={page_size}")
-
-        endpoint = "/work_packages?" + "&".join(query_params)
-        result = await self._request("GET", endpoint)
-
-        # Ensure proper response structure
-        if "_embedded" not in result:
-            result["_embedded"] = {"elements": []}
-        elif "elements" not in result.get("_embedded", {}):
-            result["_embedded"]["elements"] = []
-
-        return result
+        return await self._query_work_packages(
+            "/work_packages", filters, offset, page_size
+        )
 
     async def create_work_package_relation(self, data: dict) -> dict:
         """
