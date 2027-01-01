@@ -115,6 +115,7 @@ call reaches OpenProject as that person, without an API key. See
 | `OPENPROJECT_CA_BUNDLE` | — | PEM bundle trusted in addition to the OS trust store. Set it only where the OS store lacks the CA (Linux containers, CI) |
 | `OPENPROJECT_MCP_INCLUDE_TAGS` | — | Comma-separated tags — only expose matching tools |
 | `OPENPROJECT_MCP_EXCLUDE_TAGS` | — | Comma-separated tags — hide matching tools |
+| `OPENPROJECT_MCP_TOOL_TIMEOUT` | — | Time limit in seconds for one tool call, over all its requests and retries (default `50`). Many MCP clients give up after 60 s; if you set a higher value, raise the tool timeout of your client too. A weekly report for a project with many thousands of work packages can need more |
 | `LOG_LEVEL` | — | `DEBUG`, `INFO` (default), `WARNING`, `ERROR` |
 
 HTTP mode has more settings: see [Remote access over HTTP](docs/remote-access.md#settings).

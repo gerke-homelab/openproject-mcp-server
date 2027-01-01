@@ -22,6 +22,7 @@ from urllib.parse import quote, urljoin, urlsplit
 import aiohttp
 import truststore
 
+from src.time_limit import current_time_limit
 from src.utils.concurrency import wait_before_repeat
 from src.utils.id_filters import ID_LIST_SHAPE
 from src.utils.list_fields import read_list_page
@@ -480,6 +481,7 @@ class OpenProjectClient:
     _BACKOFF_BASE: ClassVar[float] = 1.0
     _MAX_RETRY_AFTER: ClassVar[float] = 30.0
     _TIMEOUT_SECONDS: ClassVar[float] = 30.0
+    _UPLOAD_TIMEOUT: ClassVar[float] = 60.0
     _MAX_CONNECTIONS: ClassVar[int] = 5
     _MAX_IDLE_SECONDS: ClassVar[float] = 2.0
 
@@ -625,7 +627,7 @@ class OpenProjectClient:
         return await self._send(
             method,
             endpoint,
-            aiohttp.ClientTimeout(total=self._TIMEOUT_SECONDS),
+            self._TIMEOUT_SECONDS,
             lambda headers: {"headers": headers, "json": data},
         )
 
@@ -633,7 +635,7 @@ class OpenProjectClient:
         self,
         method: str,
         endpoint: str,
-        timeout: aiohttp.ClientTimeout,
+        attempt_seconds: float,
         build_content: Callable[[dict[str, str]], dict[str, Any]],
     ) -> dict:
         """Send a request, and send it again only if that cannot repeat a write.
@@ -649,10 +651,12 @@ class OpenProjectClient:
         method follows a 307 or 308 on the same origin: OpenProject answers so for
         an endpoint that moved, before it does anything.
 
+        In a tool call, all attempts and waits together end at its time limit.
+
         Args:
             method: HTTP method
             endpoint: API endpoint path
-            timeout: Limits for one attempt
+            attempt_seconds: Time limit for one attempt
             build_content: Takes the headers of the client, and returns the headers and
                 body arguments for one attempt
 
@@ -665,6 +669,7 @@ class OpenProjectClient:
         is_write = method != "GET" and not endpoint.endswith("/form")
         safe_url = self._without_credentials(url)
         logger.debug(f"API Request: {method} {safe_url}")
+        limit = current_time_limit()
         request_headers = await self._request_headers()
 
         async with (
@@ -674,6 +679,15 @@ class OpenProjectClient:
         ) as session:
             attempt = 0
             while True:
+                seconds = attempt_seconds
+                if limit is not None:
+                    seconds = min(seconds, limit.remaining())
+                    if seconds <= 0:
+                        unchanged = " Nothing was written." if is_write else ""
+                        raise Exception(
+                            f"No time was left to send {method} {safe_url}."
+                            f"{unchanged}\n\n{limit}"
+                        )
                 delivery = _Delivery()
                 headers = None
                 body = None
@@ -682,7 +696,7 @@ class OpenProjectClient:
                     "url": url,
                     "allow_redirects": method == "GET",
                     "trace_request_ctx": delivery,
-                    "timeout": timeout,
+                    "timeout": aiohttp.ClientTimeout(total=seconds),
                     **build_content(request_headers),
                 }
                 if self.proxy:
@@ -711,7 +725,8 @@ class OpenProjectClient:
                     label = (
                         "Timeout" if isinstance(e, TimeoutError) else "Network error"
                     )
-                    failure = f"{label} accessing {safe_url}: {self._without_credentials(str(e))}"
+                    cause = str(e) or f"no complete answer in {seconds:.0f} s"
+                    failure = f"{label} accessing {safe_url}: {self._without_credentials(cause)}"
                 else:
                     if response.status < 400:
                         return self._parse_body(method, response.status, body, is_write)
@@ -720,6 +735,8 @@ class OpenProjectClient:
                 status = delivery.status
                 is_refused = status is not None and 400 <= status < 500
                 if is_write and delivery.reached_server and not is_refused:
+                    if limit is not None and limit.remaining() <= 0:
+                        failure += f"\n\n{limit}"
                     raise self._unconfirmed(method, status, failure)
                 if body is not None and status is not None:
                     failure = self._format_error_message(status, body)
@@ -745,6 +762,9 @@ class OpenProjectClient:
                 if attempt == self._MAX_RETRIES:
                     logger.error(f"{method} {safe_url} failed: {failure}")
                     raise Exception(failure)
+                if limit is not None and delay >= limit.remaining():
+                    logger.error(f"{method} {safe_url} reached the limit: {failure}")
+                    raise Exception(f"{failure}\n\n{limit}")
                 logger.warning(
                     f"{method} {safe_url}: {failure}; "
                     f"retry {attempt}/{self._MAX_RETRIES - 1} in {delay:.1f}s"
@@ -2258,9 +2278,7 @@ class OpenProjectClient:
             }
             return {"headers": headers, "data": form}
 
-        return await self._send(
-            "POST", endpoint, aiohttp.ClientTimeout(total=60), build_content
-        )
+        return await self._send("POST", endpoint, self._UPLOAD_TIMEOUT, build_content)
 
     _ATTACHMENT_CONTAINERS: ClassVar[frozenset[str]] = frozenset(
         {"work_packages", "wiki_pages", "projects"}

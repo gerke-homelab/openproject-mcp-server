@@ -6,16 +6,19 @@ Main server file that initializes FastMCP and registers all tools.
 
 import asyncio
 import logging
+import math
 import os
 from typing import TYPE_CHECKING, Any
 
 from dotenv import load_dotenv
 from fastmcp import FastMCP
+from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 
 from src.client import OpenProjectClient, without_credentials
 from src.config import load_http_settings
 from src.limits import MCP_BODY_BYTES, RequestGuard
 from src.log_format import FORMAT, LineFormatter
+from src.time_limit import time_limit
 
 if TYPE_CHECKING:
     from src.remote import RemoteAccess
@@ -40,6 +43,33 @@ def _parse_tags(env_var: str) -> set[str] | None:
     return {t.strip() for t in val.split(",") if t.strip()}
 
 
+def _parse_seconds(env_var: str, default: float) -> float:
+    """Parse a positive number of seconds from an env var."""
+    val = os.getenv(env_var, "").strip()
+    if not val:
+        return default
+    try:
+        seconds = float(val)
+    except ValueError:
+        seconds = math.nan
+    if not (math.isfinite(seconds) and seconds > 0):
+        raise ValueError(f"{env_var} must be a positive number of seconds, not {val!r}")
+    return seconds
+
+
+class ToolTimeLimit(Middleware):
+    """Give each tool call one time limit, which the API client enforces."""
+
+    DEFAULT_SECONDS = 50.0
+
+    def __init__(self, seconds: float):
+        self.seconds = seconds
+
+    async def on_call_tool(self, context: MiddlewareContext, call_next: CallNext):
+        with time_limit(self.seconds):
+            return await call_next(context)
+
+
 class OpenProjectMCP(FastMCP):
     """A server that has no HTTP form without a login."""
 
@@ -60,6 +90,11 @@ class OpenProjectMCP(FastMCP):
 _http = load_http_settings(os.environ)
 
 mcp = OpenProjectMCP(name="openproject-mcp")
+mcp.add_middleware(
+    ToolTimeLimit(
+        _parse_seconds("OPENPROJECT_MCP_TOOL_TIMEOUT", ToolTimeLimit.DEFAULT_SECONDS)
+    )
+)
 
 _include_tags = _parse_tags("OPENPROJECT_MCP_INCLUDE_TAGS")
 _exclude_tags = _parse_tags("OPENPROJECT_MCP_EXCLUDE_TAGS")
