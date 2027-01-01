@@ -241,7 +241,13 @@ async def test_get_with_an_unreadable_success_answer_is_an_error(fault):
 
 
 @pytest.mark.parametrize(
-    ("method", "fault"), [("DELETE", OK), ("DELETE", EMPTY_BODY), ("POST", reply(204))]
+    ("method", "fault"),
+    [
+        ("DELETE", OK),
+        ("DELETE", EMPTY_BODY),
+        ("DELETE", reply(202, commit=True, body=b"null")),
+        ("POST", reply(204)),
+    ],
 )
 async def test_answer_that_has_no_body_by_design_is_a_success(method, fault):
     async with FakeOpenProject([fault]) as server:

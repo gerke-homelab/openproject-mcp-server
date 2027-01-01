@@ -671,8 +671,14 @@ class OpenProjectClient:
     def _parse_body(
         self, method: str, status: int, body: str, is_write: bool
     ) -> dict[str, Any]:
-        """Parse the body of a success response; only a 204 or DELETE may have none."""
-        if not body and (status == 204 or method == "DELETE"):
+        """Parse the body of a success response; only a 204 or DELETE may have none.
+
+        OpenProject answers a DELETE that it finishes in the background with a
+        202 and the body ``null``.
+        """
+        if method == "DELETE" and body.strip() in ("", "null"):
+            return {}
+        if status == 204 and not body:
             return {}
         try:
             parsed = json.loads(body)
