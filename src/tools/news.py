@@ -2,10 +2,11 @@
 
 import json
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
+from src.tools.tool_input import ToolInput
 from src.utils.formatting import (
     format_error,
     format_news_detail,
@@ -19,7 +20,7 @@ from src.utils.formatting import (
 # ============================================================
 
 
-class CreateNewsInput(BaseModel):
+class CreateNewsInput(ToolInput):
     """Input model for creating news."""
 
     project_id: int = Field(..., description="Project ID", gt=0)
@@ -28,7 +29,7 @@ class CreateNewsInput(BaseModel):
     description: str = Field(..., description="Main content (supports Markdown)")
 
 
-class UpdateNewsInput(BaseModel):
+class UpdateNewsInput(ToolInput):
     """Input model for updating news."""
 
     news_id: int = Field(..., description="News ID to update", gt=0)

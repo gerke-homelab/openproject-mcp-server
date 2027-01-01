@@ -87,9 +87,7 @@ async def test_update_activity():
 
         result = await update_activity(activity_id=7, comment="Updated comment.")
         assert "updated" in result.lower()
-        mock.update_activity.assert_called_once_with(
-            7, "Updated comment.", internal=False
-        )
+        mock.update_activity.assert_called_once_with(7, "Updated comment.")
 
 
 async def test_list_available_assignees():

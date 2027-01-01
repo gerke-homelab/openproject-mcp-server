@@ -1,10 +1,11 @@
 """Query (saved view) management tools for OpenProject."""
 
+import re
 from typing import Any
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
-from src.utils.formatting import format_error
+from src.utils.formatting import format_error, format_failure
 
 
 def _build_query_links(
@@ -12,7 +13,18 @@ def _build_query_links(
     sort_by: str | None = None,
     project_id: int | None = None,
 ) -> dict[str, Any]:
-    """Build the HAL _links dict for a query payload."""
+    """Build the HAL _links dict for a query payload.
+
+    Raises:
+        ValueError: If OpenProject would ignore a value.
+    """
+    if column_names == []:
+        raise ValueError("Nothing was written. column_names needs at least one column.")
+    if sort_by is not None and not re.fullmatch(r"\w+-(asc|desc)", sort_by):
+        raise ValueError(
+            f"Nothing was written. sort_by {sort_by!r} must be '{{column}}-asc' or "
+            f"'{{column}}-desc'."
+        )
     links: dict[str, Any] = {}
     if project_id is not None:
         links["project"] = {"href": f"/api/v3/projects/{project_id}"}
@@ -208,7 +220,7 @@ async def create_query(
             text += f"**Sort**: {sort_by}\n"
         return text
     except Exception as e:
-        return format_error(f"Failed to create query: {e!s}")
+        return format_failure("create query", e)
 
 
 @tracked_tool(tags={"write", "queries", "queries-write", "update_query"})
@@ -248,7 +260,7 @@ async def update_query(
         q = await client.update_query(query_id, data)
         return f"✅ Query #{query_id} updated: '{q.get('name', query_id)}'\n"
     except Exception as e:
-        return format_error(f"Failed to update query: {e!s}")
+        return format_failure("update query", e)
 
 
 @tracked_tool(tags={"write", "queries", "queries-write", "delete_query"})

@@ -5,14 +5,15 @@ File storages before file links can be used. These tools surface what's
 configured and allow linking/unlinking files on work packages.
 """
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
+from src.tools.tool_input import ToolInput
 from src.utils.formatting import format_error, format_success
 
 
-class CreateFileLinksInput(BaseModel):
+class CreateFileLinksInput(ToolInput):
     work_package_id: int = Field(
         ..., description="Work package ID to attach files to", gt=0
     )

@@ -2,14 +2,15 @@
 
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
+from src.tools.tool_input import ToolInput
 from src.utils.formatting import format_error, format_success
 
 
-class CreateRelationInput(BaseModel):
+class CreateRelationInput(ToolInput):
     """Input model for creating work package relations."""
 
     from_id: int = Field(..., description="Source work package ID", gt=0)
@@ -19,16 +20,18 @@ class CreateRelationInput(BaseModel):
         description="Relation type (relates, duplicates, blocks, precedes, follows, includes, requires, partof)",
     )
     lag: int | None = Field(
-        None, description="Lag in working days (for precedes/follows)"
+        None, description="Lag in working days (only for precedes/follows)"
     )
     description: str | None = Field(None, description="Relation description")
 
 
-class UpdateRelationInput(BaseModel):
+class UpdateRelationInput(ToolInput):
     """Input model for updating work package relations."""
 
     relation_id: int = Field(..., description="Relation ID to update", gt=0)
-    lag: int | None = Field(None, description="New lag in working days")
+    lag: int | None = Field(
+        None, description="New lag in working days (only for precedes/follows)"
+    )
     description: str | None = Field(None, description="New description")
 
 

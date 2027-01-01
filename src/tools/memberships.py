@@ -2,14 +2,15 @@
 
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import Field, model_validator
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
+from src.tools.tool_input import ToolInput
 from src.utils.formatting import format_error, format_success
 
 
-class CreateMembershipInput(BaseModel):
+class CreateMembershipInput(ToolInput):
     """Input model for creating memberships."""
 
     project_id: int = Field(..., description="Project ID", gt=0)
@@ -27,8 +28,16 @@ class CreateMembershipInput(BaseModel):
         None, description="Optional notification message"
     )
 
+    @model_validator(mode="after")
+    def _one_of_each_alternative(self) -> "CreateMembershipInput":
+        if self.user_id is not None and self.group_id is not None:
+            raise ValueError("Give user_id or group_id, not both")
+        if self.role_ids is not None and self.role_id is not None:
+            raise ValueError("Give role_ids or role_id, not both")
+        return self
 
-class UpdateMembershipInput(BaseModel):
+
+class UpdateMembershipInput(ToolInput):
     """Input model for updating memberships."""
 
     membership_id: int = Field(..., description="Membership ID to update", gt=0)
@@ -39,6 +48,12 @@ class UpdateMembershipInput(BaseModel):
     notification_message: str | None = Field(
         None, description="Optional notification message"
     )
+
+    @model_validator(mode="after")
+    def _one_of_each_alternative(self) -> "UpdateMembershipInput":
+        if self.role_ids is not None and self.role_id is not None:
+            raise ValueError("Give role_ids or role_id, not both")
+        return self
 
 
 @tracked_tool(tags={"read", "memberships", "memberships-read", "list_memberships"})
@@ -217,7 +232,7 @@ async def update_membership(input: UpdateMembershipInput) -> str:
 
         update_data: dict[str, Any] = {}
 
-        if input.role_ids:
+        if input.role_ids is not None:
             update_data["role_ids"] = input.role_ids
         elif input.role_id:
             update_data["role_id"] = input.role_id

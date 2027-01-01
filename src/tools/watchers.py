@@ -2,7 +2,7 @@
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
-from src.utils.formatting import format_error
+from src.utils.formatting import format_error, format_failure
 
 
 @tracked_tool(tags={"read", "watchers", "watchers-read", "list_watchers"})
@@ -151,31 +151,28 @@ async def get_activity(activity_id: int) -> str:
 async def update_activity(
     activity_id: int,
     comment: str,
-    internal: bool = False,
 ) -> str:
     """Edit the comment on a work package activity.
 
-    Requires the 'edit journals' permission on the project.
+    Requires the 'edit journals' permission on the project. The visibility
+    (internal or public) of a comment cannot change after it is created.
 
     Args:
         activity_id: The activity ID to edit (from list_work_package_activities)
         comment: New comment text (Markdown supported)
-        internal: If True, mark as internal (team-only). Default: False
 
     Returns:
         Success message with updated comment preview
     """
     try:
         client = get_client()
-        activity = await client.update_activity(activity_id, comment, internal=internal)
+        activity = await client.update_activity(activity_id, comment)
         updated_raw = activity.get("comment", {}).get("raw", comment)
         text = f"✅ Activity #{activity_id} updated.\n\n"
         text += f"**Comment**: {updated_raw[:200]}{'...' if len(updated_raw) > 200 else ''}\n"
-        if internal:
-            text += "**Internal**: Yes\n"
         return text
     except Exception as e:
-        return format_error(f"Failed to update activity: {e!s}")
+        return format_failure("update activity", e)
 
 
 @tracked_tool(

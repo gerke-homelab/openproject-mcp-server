@@ -4,12 +4,14 @@ import asyncio
 import json
 from typing import Any, ClassVar
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
+from src.tools.tool_input import ToolInput
 from src.utils.formatting import (
     format_error,
+    format_failure,
     format_success,
     format_work_package_detail,
     format_work_package_list,
@@ -18,7 +20,7 @@ from src.utils.formatting import (
 
 
 # Pydantic models for type-safe input validation
-class CreateWorkPackageInput(BaseModel):
+class CreateWorkPackageInput(ToolInput):
     """Input model for creating work packages with validation."""
 
     project_id: int = Field(
@@ -50,7 +52,8 @@ class CreateWorkPackageInput(BaseModel):
         description=(
             "Custom field values keyed by API name, e.g. "
             '{"customField12": "JIRA-123"}. Use the OpenProject /api/v3/work_packages/'
-            "form (or the admin custom-fields page) to find a field's customField<N> id."
+            "form (or the admin custom-fields page) to find a field's customField<N> id. "
+            "List, user, version and hierarchy fields are not supported."
         ),
     )
 
@@ -62,7 +65,7 @@ def _omit_null_defaults(schema: dict[str, Any]) -> None:
             del prop["default"]
 
 
-class UpdateWorkPackageInput(BaseModel):
+class UpdateWorkPackageInput(ToolInput):
     """Input model for updating work packages with validation.
 
     An omitted field keeps its value. An explicit null clears the field.
@@ -120,7 +123,8 @@ class UpdateWorkPackageInput(BaseModel):
     custom_fields: dict[str, Any] | None = Field(
         None,
         description=(
-            'Custom field values keyed by API name, e.g. {"customField12": "JIRA-123"}.'
+            'Custom field values keyed by API name, e.g. {"customField12": "JIRA-123"}. '
+            "List, user, version and hierarchy fields are not supported."
         ),
     )
     validate_status_transition: bool = Field(
@@ -592,19 +596,21 @@ async def create_work_package(input: CreateWorkPackageInput) -> str:
         }
 
         # Add optional fields
-        if input.description:
+        if input.description is not None:
             data["description"] = input.description
-        if input.priority_id:
+        if input.status_id is not None:
+            data["status_id"] = input.status_id
+        if input.priority_id is not None:
             data["priority_id"] = input.priority_id
-        if input.assignee_id:
+        if input.assignee_id is not None:
             data["assignee_id"] = input.assignee_id
-        if input.version_id:
+        if input.version_id is not None:
             data["version_id"] = input.version_id
 
         # Add date fields (use camelCase for API)
-        if input.start_date:
+        if input.start_date is not None:
             data["startDate"] = input.start_date
-        if input.due_date:
+        if input.due_date is not None:
             data["dueDate"] = input.due_date
 
         # Custom fields (keyed by API name, e.g. customField12) pass through as-is.
@@ -640,7 +646,7 @@ async def create_work_package(input: CreateWorkPackageInput) -> str:
         return text
 
     except Exception as e:
-        return format_error(f"Failed to create work package: {e!s}")
+        return format_failure("create work package", e)
 
 
 @tracked_tool(
@@ -721,7 +727,7 @@ async def update_work_package(input: UpdateWorkPackageInput) -> str:
         return text
 
     except Exception as e:
-        return format_error(f"Failed to update work package: {e!s}")
+        return format_failure("update work package", e)
 
 
 @tracked_tool(
@@ -907,7 +913,7 @@ async def assign_work_package(work_package_id: int, assignee_id: int) -> str:
         return text
 
     except Exception as e:
-        return format_error(f"Failed to assign work package: {e!s}")
+        return format_failure("assign work package", e)
 
 
 @tracked_tool(
@@ -952,7 +958,7 @@ async def unassign_work_package(work_package_id: int) -> str:
         return text
 
     except Exception as e:
-        return format_error(f"Failed to unassign work package: {e!s}")
+        return format_failure("unassign work package", e)
 
 
 @tracked_tool(
@@ -1015,7 +1021,7 @@ async def add_work_package_comment(
         return text
 
     except Exception as e:
-        return format_error(f"Failed to add comment: {e!s}")
+        return format_failure("add comment", e)
 
 
 @tracked_tool(

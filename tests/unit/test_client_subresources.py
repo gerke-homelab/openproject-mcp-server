@@ -66,11 +66,11 @@ async def test_get_activity(client):
 async def test_update_activity(client):
     mock = {"id": 7, "comment": {"raw": "updated"}}
     with patch.object(client, "_request", new=AsyncMock(return_value=mock)) as req:
-        result = await client.update_activity(7, "updated", internal=False)
+        result = await client.update_activity(7, "updated")
         req.assert_called_once_with(
             "PATCH",
             "/activities/7",
-            {"comment": "updated", "internal": False},
+            {"comment": "updated"},
         )
         assert result == mock
 
