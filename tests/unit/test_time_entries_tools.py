@@ -10,7 +10,7 @@ os.environ.setdefault("OPENPROJECT_API_KEY", "test-key")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from live_shapes import time_entry
+from live_shapes import collection, time_entry
 
 from src.tools.time_entries import (
     CreateTimeEntryInput,
@@ -37,6 +37,32 @@ async def test_list_time_entries_empty():
         print("✅ test_list_time_entries_empty passed")
 
 
+async def test_list_shows_targets_and_sums_hours():
+    with patch("src.tools.time_entries.get_client") as mock_get_client:
+        mock_client = AsyncMock()
+        mock_client.get_time_entries = AsyncMock(
+            return_value=collection(time_entry(10, "PT2H30M"), time_entry(11, "PT1H"))
+        )
+        mock_get_client.return_value = mock_client
+        result = await list_time_entries()
+    assert "Hours: 2.5" in result
+    assert "Work Package: #46: Logged work" in result
+    assert "User: Ada Author" in result
+    assert "Activity: Development" in result
+    assert "**Total Hours**: 3.5 (all 2 matching entries)" in result
+
+
+async def test_total_hours_cover_entries_on_other_pages():
+    entries = [time_entry(i, "PT1H30M") for i in range(1, 31)]
+    with patch("src.tools.time_entries.get_client") as mock_get_client:
+        mock_client = AsyncMock()
+        mock_client.get_time_entries = AsyncMock(return_value=collection(*entries))
+        mock_get_client.return_value = mock_client
+        result = await list_time_entries()
+    assert result.count("**Time Entry #") == 20
+    assert "**Total Hours**: 45 (all 30 matching entries)" in result
+
+
 async def test_create_and_update_succeed_when_the_embedded_work_package_is_null():
     entry = time_entry(
         77,
@@ -59,6 +85,7 @@ async def test_create_and_update_succeed_when_the_embedded_work_package_is_null(
     assert "**ID**: #77" in created
     assert "**Work Package**: #46: Logged work" in created
     for result in (created, updated):
+        assert "**Hours**: 1.5" in result
         assert "**Activity**: Development" in result
 
 

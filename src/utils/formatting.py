@@ -1,12 +1,16 @@
 """Response formatting utilities for consistent output across all tools."""
 
 import re as _re
+from datetime import timedelta
 from typing import Any
+
+from pydantic import TypeAdapter
 
 from src.client import ValueNotStoredError
 from src.utils.hal import activity_author, link_target
 
 __all__ = [
+    "duration_hours",
     "format_error",
     "format_failure",
     "format_incomplete",
@@ -24,6 +28,8 @@ __all__ = [
 
 _CUSTOM_FIELD_RE = _re.compile(r"^customField\d+$")
 
+_DURATION = TypeAdapter(timedelta)
+
 _RELATION_WORDS = {
     "blocked": "blocked by",
     "duplicated": "duplicated by",
@@ -31,6 +37,13 @@ _RELATION_WORDS = {
     "relates": "relates to",
     "required": "required by",
 }
+
+
+def duration_hours(value: str | None) -> float:
+    """Convert an ISO 8601 duration such as ``PT1H30M`` to hours."""
+    if not value:
+        return 0.0
+    return _DURATION.validate_python(value).total_seconds() / 3600
 
 
 def format_incomplete(result: dict[str, Any]) -> str:

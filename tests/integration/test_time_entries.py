@@ -68,3 +68,41 @@ async def test_list_time_entry_activities(client: OpenProjectClient) -> None:
             "Administration → Time and costs → Activities"
         )
     assert all("id" in a and "name" in a for a in activities)
+
+
+async def test_time_entry_tools_show_targets_and_hours(
+    client: OpenProjectClient, fresh_wp: int, project_id: int, current_user_id: int
+) -> None:
+    from src.tools.time_entries import (
+        UpdateTimeEntryInput,
+        list_time_entries,
+        update_time_entry,
+    )
+    from src.tools.weekly_reports import GetReportDataInput, get_report_data
+
+    today = datetime.date.today().isoformat()
+    name = (await client.get_user(current_user_id))["name"]
+    created = await client.create_time_entry(
+        {"work_package_id": fresh_wp, "hours": 1.5, "spent_on": today}
+    )
+    try:
+        listed = await list_time_entries(user_id=current_user_id)
+        assert "Hours: 1.5" in listed
+        assert f"Work Package: #{fresh_wp}: integration-test-scratch" in listed
+        assert f"User: {name}" in listed
+
+        updated = await update_time_entry(
+            UpdateTimeEntryInput(time_entry_id=created["id"], hours=2.25)
+        )
+        assert "**Hours**: 2.25" in updated
+
+        report = json.loads(
+            await get_report_data(
+                GetReportDataInput(
+                    project_id=project_id, from_date=today, to_date=today
+                )
+            )
+        )
+        assert report["data"]["metrics"]["total_hours"] >= 2.25
+    finally:
+        assert await client.delete_time_entry(created["id"])

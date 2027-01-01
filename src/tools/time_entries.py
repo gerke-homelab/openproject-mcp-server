@@ -8,6 +8,7 @@ from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
 from src.utils.formatting import (
+    duration_hours,
     format_error,
     format_page_footer,
     format_success,
@@ -96,7 +97,7 @@ async def list_time_entries(
 
         for entry in page:
             text += f"**Time Entry #{entry.get('id', 'N/A')}**\n"
-            text += f"  Hours: {entry.get('hours', 0)}\n"
+            text += f"  Hours: {duration_hours(entry.get('hours')):g}\n"
             text += f"  Date: {entry.get('spentOn', 'N/A')}\n"
 
             work_package = link_target(entry, "workPackage")
@@ -112,11 +113,11 @@ async def list_time_entries(
 
             text += "\n"
 
-        total_hours = sum(entry.get("hours", 0) for entry in entries)
+        total_hours = sum(duration_hours(entry.get("hours")) for entry in entries)
         counted = (
             f"all {total}" if len(entries) >= total else f"{len(entries)} of {total}"
         )
-        text += f"**Total Hours**: {total_hours} ({counted} matching entries)\n"
+        text += f"**Total Hours**: {total_hours:g} ({counted} matching entries)\n"
         text += format_page_footer(offset, page_size, len(page), len(entries))
 
         return text
@@ -167,7 +168,7 @@ async def create_time_entry(input: CreateTimeEntryInput) -> str:
 
         text = format_success("Time entry created successfully!\n\n")
         text += f"**ID**: #{result.get('id', 'N/A')}\n"
-        text += f"**Hours**: {result.get('hours', 0)}\n"
+        text += f"**Hours**: {duration_hours(result.get('hours')):g}\n"
         text += f"**Date**: {result.get('spentOn', 'N/A')}\n"
 
         work_package = link_target(result, "workPackage")
@@ -217,7 +218,7 @@ async def update_time_entry(input: UpdateTimeEntryInput) -> str:
         text = format_success(
             f"Time entry #{input.time_entry_id} updated successfully!\n\n"
         )
-        text += f"**Hours**: {result.get('hours', 0)}\n"
+        text += f"**Hours**: {duration_hours(result.get('hours')):g}\n"
         text += f"**Date**: {result.get('spentOn', 'N/A')}\n"
 
         if activity := link_target(result, "activity").title:

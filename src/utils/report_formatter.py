@@ -3,6 +3,7 @@
 from datetime import datetime
 from typing import Any
 
+from src.utils.formatting import duration_hours
 from src.utils.hal import link_target
 
 RAW_ITEMS_LIMIT = 20
@@ -75,7 +76,7 @@ def calculate_metrics(work_packages: list[dict], time_entries: list[dict]) -> di
 
     # Calculate hours by activity
     for te in time_entries:
-        hours = float(te.get("hours", 0))
+        hours = duration_hours(te.get("hours"))
         metrics["total_hours"] += hours
 
         activity = (link_target(te, "activity").title or "").lower()

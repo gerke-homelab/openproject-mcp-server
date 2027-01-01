@@ -1,6 +1,6 @@
 """Unit tests for weekly report formatting on collection elements."""
 
-from live_shapes import link, work_package
+from live_shapes import link, time_entry, work_package
 
 from src.utils.report_formatter import (
     calculate_metrics,
@@ -29,9 +29,11 @@ def test_blocked_status_is_a_blocker():
     assert detect_blockers([wp])[0]["assignee"] == "Unassigned"
 
 
-def test_metrics_count_types():
+def test_metrics_count_types_and_hours_by_activity():
     metrics = calculate_metrics(
         [work_package(7, "Crash", type_="Bug")],
-        [],
+        [time_entry(1, "PT1H30M"), time_entry(2, "P1DT2H")],
     )
     assert metrics["bug_count"] == 1
+    assert metrics["total_hours"] == 27.5
+    assert metrics["dev_hours"] == 27.5
