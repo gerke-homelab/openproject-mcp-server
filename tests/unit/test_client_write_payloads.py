@@ -154,6 +154,7 @@ UPDATES = [
             "description": {"raw": "Text"},
             "public": True,
             "_links": {"parent": _href("projects/3")},
+            "lockVersion": 42,
         },
         id="project",
     ),
@@ -187,7 +188,7 @@ UPDATES = [
         "update_work_package_relation",
         "relations__5",
         {"lag": 3, "description": "D"},
-        {"lag": 3, "description": "D"},
+        {"lag": 3, "description": "D", "lockVersion": 42},
         id="relation",
     ),
     pytest.param(
@@ -208,7 +209,7 @@ UPDATES = [
 
 
 @pytest.mark.parametrize(("method", "resource", "data", "body"), UPDATES)
-async def test_update_sends_the_changes_with_the_current_lock_version(
+async def test_update_sends_the_changes_and_only_a_lock_version_that_it_read(
     method, resource, data, body
 ):
     api = FakeApi(**{resource: {"id": 5, "type": "follows", "lockVersion": 42}})
@@ -216,7 +217,7 @@ async def test_update_sends_the_changes_with_the_current_lock_version(
     await getattr(api.client, method)(5, data)
 
     endpoint = f"/{resource.replace('__', '/')}"
-    assert api.writes == [("PATCH", endpoint, {"lockVersion": 42, **body})]
+    assert api.writes == [("PATCH", endpoint, body)]
 
 
 async def test_work_package_update_sends_only_the_changed_fields():
