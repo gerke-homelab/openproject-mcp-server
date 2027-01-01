@@ -23,8 +23,8 @@ class _FakeResponse:
         self._body = body if isinstance(body, str) else json.dumps(body)
         self.headers = headers or {}
 
-    async def text(self):
-        return self._body
+    async def read(self):
+        return self._body.encode()
 
 
 class _FakeSession:

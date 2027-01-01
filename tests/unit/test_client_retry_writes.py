@@ -32,8 +32,8 @@ BODIES = {
 }
 
 
-def reply(status, commit=False, headers=""):
-    return (status, commit, headers)
+def reply(status, commit=False, headers="", body=b"fault"):
+    return (status, commit, headers, body)
 
 
 class FakeOpenProject:
@@ -101,10 +101,10 @@ class FakeOpenProject:
         fault = self.faults.pop(0) if self.faults else OK
 
         if isinstance(fault, tuple):
-            status, commit, headers = fault
+            status, commit, headers, body = fault
             if commit:
                 self._commit(method, data)
-            body = b"" if status == 204 else b"fault"
+            body = b"" if status == 204 else body
             length = f"Content-Length: {len(body)}\r\n" if body else ""
             writer.write(
                 f"HTTP/1.1 {status} X\r\n{headers}{length}\r\n".encode() + body
@@ -430,3 +430,17 @@ async def test_proxy_credentials_are_not_in_an_error_or_a_log(
 )
 def test_credentials_are_removed_from_each_url(text, expected):
     assert without_credentials(text) == expected
+
+
+@pytest.mark.parametrize("charset", ["", "; charset=utf-8", "; charset=zlib"])
+@pytest.mark.parametrize("upload", [False, True])
+async def test_error_page_that_is_not_utf8_keeps_the_result_unknown(upload, charset):
+    headers = f"Content-Type: text/html{charset}\r\n"
+    fault = reply(502, commit=True, headers=headers, body=b"d\xe9faut")
+    async with FakeOpenProject([fault]) as server:
+        client = _client(server.port)
+        with pytest.raises(UnconfirmedWriteError, match=r"API Error 502: d.faut"):
+            if upload:
+                await client.upload_attachment("work_packages", 1, b"data", "a.txt")
+            else:
+                await _call(server, "POST")

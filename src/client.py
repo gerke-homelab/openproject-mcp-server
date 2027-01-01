@@ -569,7 +569,7 @@ class OpenProjectClient:
                         headers = response.headers
                         if method != "GET" and 300 <= response.status < 400:
                             raise self._redirected(method, url, response, delivery)
-                        body = await response.text()
+                        body = (await response.read()).decode(errors="replace")
                         logger.debug(f"Response status: {response.status}")
                 except (TimeoutError, aiohttp.ClientError) as e:
                     label = (
