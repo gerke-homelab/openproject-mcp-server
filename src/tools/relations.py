@@ -9,6 +9,7 @@ from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
 from src.utils.formatting import (
     format_error,
+    format_failure,
     format_incomplete,
     format_relation,
     format_relation_for,
@@ -103,7 +104,7 @@ async def create_work_package_relation(input: CreateRelationInput) -> str:
         return text
 
     except Exception as e:
-        return format_error(f"Failed to create relation: {e!s}")
+        return format_failure("create relation", e)
 
 
 @tracked_tool(
@@ -223,7 +224,7 @@ async def update_work_package_relation(input: UpdateRelationInput) -> str:
         return text
 
     except Exception as e:
-        return format_error(f"Failed to update relation: {e!s}")
+        return format_failure("update relation", e)
 
 
 @tracked_tool(
@@ -254,4 +255,4 @@ async def delete_work_package_relation(relation_id: int) -> str:
             return format_error(f"Failed to delete relation #{relation_id}")
 
     except Exception as e:
-        return format_error(f"Failed to delete relation: {e!s}")
+        return format_failure("delete relation", e)

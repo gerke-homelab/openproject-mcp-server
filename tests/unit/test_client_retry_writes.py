@@ -1,0 +1,327 @@
+"""A write must not be sent again when OpenProject can have processed it.
+
+A local HTTP server plays OpenProject and the real aiohttp client talks to it.
+"""
+
+import asyncio
+import json
+import time
+
+import aiohttp
+import pytest
+
+from src.client import OpenProjectClient, UnconfirmedWriteError
+
+WRITES = ["POST", "PATCH", "DELETE"]
+OK = "ok"
+HANG_AFTER_COMMIT = "hang after commit"
+DROP_AFTER_COMMIT = "drop after commit"
+RESET_IN_RESPONSE = "reset in response"
+HTML_PAGE = "html page"
+CUT_JSON = "cut json"
+EMPTY_BODY = "empty body"
+BODIES = {
+    HTML_PAGE: b"<html>sign in</html>",
+    CUT_JSON: b'{"id": 1, "na',
+    EMPTY_BODY: b"",
+}
+
+
+def reply(status, commit=False, headers=""):
+    return (status, commit, headers)
+
+
+class FakeOpenProject:
+    """Holds items 1..n; each request uses up one scripted fault, then works."""
+
+    def __init__(self, faults=()):
+        self.faults = list(faults)
+        self.items = {1: {"id": 1, "lockVersion": 0}}
+        self.commits = 0
+        self.requests = []
+        self._writers = []
+
+    async def __aenter__(self):
+        await self.listen(0)
+        return self
+
+    async def listen(self, port):
+        self._server = await asyncio.start_server(self._serve, "127.0.0.1", port)
+        self.port = self._server.sockets[0].getsockname()[1]
+
+    async def __aexit__(self, *exc):
+        self._server.close()
+        for writer in self._writers:
+            writer.close()
+
+    def _commit(self, method, data):
+        if method == "POST":
+            new_id = max(self.items, default=0) + 1
+            self.items[new_id] = {"id": new_id, "lockVersion": 0}
+            self.commits += 1
+            return 201, self.items[new_id]
+        if 1 not in self.items:
+            return 404, {"message": "not found"}
+        if method == "PATCH":
+            if data["lockVersion"] != self.items[1]["lockVersion"]:
+                return 409, {"message": "conflict"}
+            self.items[1]["lockVersion"] += 1
+            self.commits += 1
+        elif method == "DELETE":
+            del self.items[1]
+            self.commits += 1
+            return 204, None
+        return 200, self.items[1]
+
+    async def _serve(self, reader, writer):
+        self._writers.append(writer)
+        try:
+            while await self._answer(reader, writer):
+                pass
+        except (asyncio.IncompleteReadError, ConnectionError):
+            pass
+
+    async def _answer(self, reader, writer):
+        head = (await reader.readuntil(b"\r\n\r\n")).decode().lower()
+        method = head.split(" ", 1)[0].upper()
+        length = 0
+        for line in head.split("\r\n"):
+            if line.startswith("content-length:"):
+                length = int(line.split(":")[1])
+        raw = await reader.readexactly(length)
+        data = json.loads(raw) if raw.startswith(b"{") else None
+        self.requests.append(method)
+        fault = self.faults.pop(0) if self.faults else OK
+
+        if isinstance(fault, tuple):
+            status, commit, headers = fault
+            if commit:
+                self._commit(method, data)
+            body = b"" if status == 204 else b"fault"
+            length = f"Content-Length: {len(body)}\r\n" if body else ""
+            writer.write(
+                f"HTTP/1.1 {status} X\r\n{headers}{length}\r\n".encode() + body
+            )
+            await writer.drain()
+            return True
+
+        status, item = self._commit(method, data)
+        if fault == HANG_AFTER_COMMIT:
+            await reader.read()
+            return False
+        if fault == DROP_AFTER_COMMIT:
+            writer.transport.abort()
+            return False
+        body = b"" if item is None else json.dumps(item).encode()
+        if fault in BODIES:
+            status, body = 200, BODIES[fault]
+        if fault == RESET_IN_RESPONSE:
+            writer.write(
+                b"HTTP/1.1 200 X\r\nContent-Type: application/json\r\n"
+                b'Content-Length: 999\r\n\r\n{"id"'
+            )
+            await writer.drain()
+            await asyncio.sleep(0.05)
+            writer.transport.abort()
+            return False
+        extra = f"Content-Length: {len(body)}\r\n" if status != 204 else ""
+        writer.write(f"HTTP/1.1 {status} X\r\n{extra}\r\n".encode() + body)
+        await writer.drain()
+        return True
+
+
+@pytest.fixture(autouse=True)
+def short_waits(monkeypatch):
+    real_timeout = aiohttp.ClientTimeout
+    monkeypatch.setattr(aiohttp, "ClientTimeout", lambda total: real_timeout(total=0.3))
+    monkeypatch.setattr(OpenProjectClient, "_BACKOFF_BASE", 0.05)
+
+
+def _client(port, scheme="http"):
+    return OpenProjectClient(base_url=f"{scheme}://127.0.0.1:{port}", api_key="k")
+
+
+async def _call(server, method, scheme="http"):
+    endpoint = "/items" if method == "POST" else "/items/1"
+    data = {"lockVersion": 0} if method in ("POST", "PATCH") else None
+    return await _client(server.port, scheme)._request(method, endpoint, data)
+
+
+AMBIGUOUS = [
+    HANG_AFTER_COMMIT,
+    DROP_AFTER_COMMIT,
+    reply(500, commit=True),
+    reply(502, commit=True),
+    reply(503, commit=True),
+    reply(503),
+    reply(504, commit=True),
+]
+
+
+@pytest.mark.parametrize("fault", AMBIGUOUS, ids=str)
+@pytest.mark.parametrize("method", ["POST", "PATCH"])
+async def test_write_that_may_be_done_is_sent_once_and_reported_unknown(method, fault):
+    async with FakeOpenProject([fault]) as server:
+        with pytest.raises(UnconfirmedWriteError, match=r"unknown.*before you repeat"):
+            await _call(server, method)
+    assert server.requests == [method]
+    assert server.commits <= 1
+
+
+@pytest.mark.parametrize("fault", AMBIGUOUS, ids=str)
+async def test_delete_that_may_be_done_is_reported_unknown(fault):
+    async with FakeOpenProject([fault]) as server:
+        with pytest.raises(UnconfirmedWriteError, match=r"unknown.*before you repeat"):
+            await _call(server, "DELETE")
+    assert server.commits <= 1
+
+
+@pytest.mark.parametrize("method", WRITES)
+async def test_server_error_on_a_write_does_not_advise_to_try_again(method):
+    async with FakeOpenProject([reply(500)]) as server:
+        with pytest.raises(UnconfirmedWriteError) as error:
+            await _call(server, method)
+    assert "try again" not in str(error.value)
+
+
+@pytest.mark.parametrize("method", WRITES)
+async def test_success_status_with_a_lost_body_is_reported_as_accepted(method):
+    async with FakeOpenProject([RESET_IN_RESPONSE]) as server:
+        with pytest.raises(UnconfirmedWriteError, match="accepted") as error:
+            await _call(server, method)
+    assert "unknown" not in str(error.value)
+    assert server.requests == [method]
+    assert server.commits == 1
+
+
+@pytest.mark.parametrize("fault", [HTML_PAGE, CUT_JSON, EMPTY_BODY])
+@pytest.mark.parametrize("method", ["POST", "PATCH"])
+async def test_write_with_an_unreadable_success_answer_is_unknown(method, fault):
+    async with FakeOpenProject([fault]) as server:
+        with pytest.raises(UnconfirmedWriteError, match=r"(?s)unknown.*not valid JSON"):
+            await _call(server, method)
+    assert server.requests == [method]
+
+
+@pytest.mark.parametrize("fault", [HTML_PAGE, CUT_JSON, EMPTY_BODY])
+async def test_get_with_an_unreadable_success_answer_is_an_error(fault):
+    async with FakeOpenProject([fault]) as server:
+        with pytest.raises(Exception, match="not valid JSON") as error:
+            await _call(server, "GET")
+    assert not isinstance(error.value, UnconfirmedWriteError)
+
+
+@pytest.mark.parametrize(
+    ("method", "fault"), [("DELETE", OK), ("DELETE", EMPTY_BODY), ("POST", reply(204))]
+)
+async def test_answer_that_has_no_body_by_design_is_a_success(method, fault):
+    async with FakeOpenProject([fault]) as server:
+        assert await _call(server, method) == {}
+
+
+@pytest.mark.parametrize("method", [*WRITES, "GET"])
+async def test_rate_limited_request_is_sent_again_after_retry_after(method):
+    fault = reply(429, headers="Retry-After: 1\r\n")
+    async with FakeOpenProject([fault]) as server:
+        start = time.monotonic()
+        await _call(server, method)
+        assert time.monotonic() - start >= 1
+    assert server.requests == [method, method]
+    assert server.commits == (method != "GET")
+
+
+@pytest.mark.parametrize("method", [*WRITES, "GET"])
+async def test_long_retry_after_gives_an_error_at_once(method):
+    fault = reply(429, headers="Retry-After: 3600\r\n")
+    async with FakeOpenProject([fault]) as server:
+        with pytest.raises(Exception, match="3600 s") as error:
+            await asyncio.wait_for(_call(server, method), 2)
+    assert not isinstance(error.value, UnconfirmedWriteError)
+    assert server.requests == [method]
+
+
+@pytest.mark.parametrize("method", [*WRITES, "GET"])
+async def test_refused_connection_is_tried_again(method):
+    async with FakeOpenProject() as server:
+        server._server.close()
+        await server._server.wait_closed()
+        call = asyncio.create_task(_call(server, method))
+        await asyncio.sleep(0.02)
+        await server.listen(server.port)
+        await call
+    assert server.requests == [method]
+
+
+@pytest.mark.parametrize("method", WRITES)
+async def test_write_that_never_connects_says_nothing_was_written(method):
+    async with FakeOpenProject() as server:
+        pass
+    with pytest.raises(Exception, match="Nothing was written") as error:
+        await _call(server, method)
+    assert not isinstance(error.value, UnconfirmedWriteError)
+
+
+async def test_timeout_before_the_request_is_sent_is_tried_again():
+    connections = []
+
+    async def accept_and_hang(reader, writer):
+        connections.append(writer)
+
+    server = await asyncio.start_server(accept_and_hang, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    with pytest.raises(Exception, match="Nothing was written"):
+        await _client(port, "https")._request("POST", "/items", {})
+    assert len(connections) == OpenProjectClient._MAX_RETRIES
+    server.close()
+    for writer in connections:
+        writer.transport.abort()
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [HANG_AFTER_COMMIT, DROP_AFTER_COMMIT, RESET_IN_RESPONSE, reply(502), reply(503)],
+    ids=str,
+)
+async def test_get_is_sent_again(fault):
+    async with FakeOpenProject([fault]) as server:
+        assert (await _call(server, "GET"))["id"] == 1
+    assert server.requests == ["GET", "GET"]
+
+
+async def test_form_post_is_sent_again_because_it_writes_nothing():
+    async with FakeOpenProject([reply(502)]) as server:
+        await _client(server.port)._request("POST", "/work_packages/form", {})
+    assert server.requests == ["POST", "POST"]
+
+
+@pytest.mark.parametrize(
+    ("method", "status"), [("PATCH", 409), ("DELETE", 404), ("POST", 422)]
+)
+async def test_first_refusal_of_a_write_is_a_plain_failure(method, status):
+    async with FakeOpenProject([reply(status)]) as server:
+        with pytest.raises(Exception, match=f"API Error {status}") as error:
+            await _call(server, method)
+    assert not isinstance(error.value, UnconfirmedWriteError)
+    assert server.requests == [method]
+
+
+@pytest.mark.parametrize(
+    "fault", [HANG_AFTER_COMMIT, DROP_AFTER_COMMIT, reply(502, commit=True)], ids=str
+)
+async def test_upload_that_may_be_done_is_sent_once(fault):
+    async with FakeOpenProject([fault]) as server:
+        with pytest.raises(UnconfirmedWriteError, match="unknown"):
+            await _client(server.port).upload_attachment(
+                "work_packages", 1, b"data", "a.txt"
+            )
+    assert server.requests == ["POST"]
+    assert server.commits == 1
+
+
+async def test_rate_limited_upload_is_sent_again_with_its_body():
+    async with FakeOpenProject([reply(429)]) as server:
+        await _client(server.port).upload_attachment(
+            "work_packages", 1, b"data", "a.txt"
+        )
+    assert server.requests == ["POST", "POST"]
+    assert server.commits == 1

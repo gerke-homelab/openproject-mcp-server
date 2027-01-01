@@ -2,7 +2,7 @@
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
-from src.utils.formatting import format_error, format_incomplete
+from src.utils.formatting import format_error, format_failure, format_incomplete
 
 
 @tracked_tool(tags={"read", "reminders", "reminders-read", "list_reminders"})
@@ -79,4 +79,4 @@ async def create_reminder(
             text += f"**Note**: {response_note}\n"
         return text
     except Exception as e:
-        return format_error(f"Failed to create reminder: {e!s}")
+        return format_failure("create reminder", e)

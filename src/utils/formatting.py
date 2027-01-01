@@ -6,7 +6,7 @@ from typing import Any
 
 from pydantic import TypeAdapter
 
-from src.client import ValueNotStoredError
+from src.client import UnconfirmedWriteError, ValueNotStoredError
 from src.utils.hal import activity_author, link_target
 
 __all__ = [
@@ -625,7 +625,8 @@ def format_failure(action: str, error: Exception) -> str:
     """Format the exception of a write tool.
 
     A ValueNotStoredError says that the write happened, so it gets no
-    "Failed to ..." prefix, which would invite a retry.
+    "Failed to ..." prefix, which would invite a retry. An UnconfirmedWriteError
+    says that the write possibly happened, so it does not get that prefix either.
 
     Args:
         action: What the tool tried to do, e.g. "assign work package"
@@ -636,4 +637,6 @@ def format_failure(action: str, error: Exception) -> str:
     """
     if isinstance(error, ValueNotStoredError):
         return format_error(str(error))
+    if isinstance(error, UnconfirmedWriteError):
+        return format_error(f"Tried to {action}. {error}")
     return format_error(f"Failed to {action}: {error!s}")

@@ -10,6 +10,7 @@ from src.tools.tool_input import ToolInput
 from src.utils.formatting import (
     duration_hours,
     format_error,
+    format_failure,
     format_page_footer,
     format_success,
     validate_pagination,
@@ -191,7 +192,7 @@ async def create_time_entry(input: CreateTimeEntryInput) -> str:
         return text
 
     except Exception as e:
-        return format_error(f"Failed to create time entry: {e!s}")
+        return format_failure("create time entry", e)
 
 
 @tracked_tool(tags={"write", "time-entries", "time-entries-write", "update_time_entry"})
@@ -238,7 +239,7 @@ async def update_time_entry(input: UpdateTimeEntryInput) -> str:
         return text
 
     except Exception as e:
-        return format_error(f"Failed to update time entry: {e!s}")
+        return format_failure("update time entry", e)
 
 
 @tracked_tool(tags={"write", "time-entries", "time-entries-write", "delete_time_entry"})
@@ -262,7 +263,7 @@ async def delete_time_entry(time_entry_id: int) -> str:
             return format_error(f"Failed to delete time entry #{time_entry_id}")
 
     except Exception as e:
-        return format_error(f"Failed to delete time entry: {e!s}")
+        return format_failure("delete time entry", e)
 
 
 @tracked_tool(

@@ -2,7 +2,7 @@
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
-from src.utils.formatting import format_error, format_success
+from src.utils.formatting import format_error, format_failure, format_success
 
 
 @tracked_tool(
@@ -119,6 +119,6 @@ async def execute_custom_action(action_id: int, work_package_id: int) -> str:
         return text
 
     except Exception as e:
-        return format_error(
-            f"Failed to execute custom action #{action_id} on work package #{work_package_id}: {e!s}"
+        return format_failure(
+            f"execute custom action #{action_id} on work package #{work_package_id}", e
         )

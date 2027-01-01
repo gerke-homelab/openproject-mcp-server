@@ -97,7 +97,7 @@ async def add_watcher(work_package_id: int, user_id: int) -> str:
         await client.add_watcher(work_package_id, user_id)
         return f"✅ User #{user_id} is now watching work package #{work_package_id}."
     except Exception as e:
-        return format_error(f"Failed to add watcher: {e!s}")
+        return format_failure("add watcher", e)
 
 
 @tracked_tool(
@@ -123,7 +123,7 @@ async def remove_watcher(work_package_id: int, user_id: int) -> str:
         await client.remove_watcher(work_package_id, user_id)
         return f"✅ User #{user_id} removed from watchers of work package #{work_package_id}."
     except Exception as e:
-        return format_error(f"Failed to remove watcher: {e!s}")
+        return format_failure("remove watcher", e)
 
 
 @tracked_tool(tags={"read", "activities", "activities-read", "get_activity"})

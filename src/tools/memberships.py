@@ -9,6 +9,7 @@ from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
 from src.utils.formatting import (
     format_error,
+    format_failure,
     format_page_footer,
     format_success,
     validate_pagination,
@@ -232,7 +233,7 @@ async def create_membership(input: CreateMembershipInput) -> str:
         return text
 
     except Exception as e:
-        return format_error(f"Failed to create membership: {e!s}")
+        return format_failure("create membership", e)
 
 
 @tracked_tool(tags={"write", "memberships", "memberships-write", "update_membership"})
@@ -275,7 +276,7 @@ async def update_membership(input: UpdateMembershipInput) -> str:
         return text
 
     except Exception as e:
-        return format_error(f"Failed to update membership: {e!s}")
+        return format_failure("update membership", e)
 
 
 @tracked_tool(tags={"write", "memberships", "memberships-write", "delete_membership"})
@@ -299,4 +300,4 @@ async def delete_membership(membership_id: int) -> str:
             return format_error(f"Failed to delete membership #{membership_id}")
 
     except Exception as e:
-        return format_error(f"Failed to delete membership: {e!s}")
+        return format_failure("delete membership", e)
