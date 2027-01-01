@@ -20,7 +20,7 @@ class CreateRelationInput(ToolInput):
         description="Relation type (relates, duplicates, blocks, precedes, follows, includes, requires, partof)",
     )
     lag: int | None = Field(
-        None, description="Lag in working days (for precedes/follows)"
+        None, description="Lag in working days (only for precedes/follows)"
     )
     description: str | None = Field(None, description="Relation description")
 
@@ -29,7 +29,9 @@ class UpdateRelationInput(ToolInput):
     """Input model for updating work package relations."""
 
     relation_id: int = Field(..., description="Relation ID to update", gt=0)
-    lag: int | None = Field(None, description="New lag in working days")
+    lag: int | None = Field(
+        None, description="New lag in working days (only for precedes/follows)"
+    )
     description: str | None = Field(None, description="New description")
 
 

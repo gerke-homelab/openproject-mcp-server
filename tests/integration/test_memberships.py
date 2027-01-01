@@ -110,3 +110,18 @@ async def test_membership_lifecycle(
                 )
             except Exception:
                 pass
+
+
+async def test_api_accepts_the_notification_message_as_meta(
+    client: OpenProjectClient, project_id: int
+) -> None:
+    form = await client._request(
+        "POST",
+        "/memberships/form",
+        {
+            "_links": {"project": {"href": f"/api/v3/projects/{project_id}"}},
+            "_meta": {"notificationMessage": {"raw": "hi"}},
+        },
+    )
+    meta = form["_embedded"]["payload"]["_meta"]
+    assert meta["notificationMessage"]["raw"] == "hi"

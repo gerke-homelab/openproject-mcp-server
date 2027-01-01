@@ -317,6 +317,15 @@ def _require_allowed_links(links: dict, schema: dict) -> None:
             )
 
 
+def _require_lag_support(relation_type: str | None) -> None:
+    """Raise if OpenProject would discard a lag on this relation type."""
+    if relation_type not in ("follows", "precedes"):
+        raise ValueError(
+            f"Nothing was written. A lag is valid only for 'follows' and "
+            f"'precedes' relations, not for {relation_type!r}."
+        )
+
+
 class OpenProjectClient:
     """Client for the OpenProject API v3 with optional proxy support"""
 
@@ -1284,8 +1293,8 @@ class OpenProjectClient:
             payload["description"] = {"raw": data["description"]}
         if "start_date" in data:
             payload["startDate"] = data["start_date"]
-        if "end_date" in data:
-            payload["endDate"] = data["end_date"]
+        if "due_date" in data:
+            payload["endDate"] = data["due_date"]
         if "status" in data:
             payload["status"] = data["status"]
 
@@ -1482,7 +1491,9 @@ class OpenProjectClient:
         elif "role_id" in data:
             payload["_links"]["roles"] = [{"href": f"/api/v3/roles/{data['role_id']}"}]
         if "notification_message" in data:
-            payload["notificationMessage"] = {"raw": data["notification_message"]}
+            payload["_meta"] = {
+                "notificationMessage": {"raw": data["notification_message"]}
+            }
 
         return await self._request("POST", "/memberships", payload)
 
@@ -1519,7 +1530,9 @@ class OpenProjectClient:
                 payload["_links"] = {}
             payload["_links"]["roles"] = [{"href": f"/api/v3/roles/{data['role_id']}"}]
         if "notification_message" in data:
-            payload["notificationMessage"] = {"raw": data["notification_message"]}
+            payload["_meta"] = {
+                "notificationMessage": {"raw": data["notification_message"]}
+            }
 
         return await self._request("PATCH", f"/memberships/{membership_id}", payload)
 
@@ -1611,6 +1624,8 @@ class OpenProjectClient:
         from_id = data.get("from_id")
         if not from_id:
             raise ValueError("from_id is required")
+        if "lag" in data:
+            _require_lag_support(data.get("type"))
 
         # Prepare payload according to OpenProject API v3 spec
         payload: dict[str, Any] = {"_links": {}}
@@ -1666,15 +1681,14 @@ class OpenProjectClient:
         Returns:
             Dict: Updated relation data
         """
-        # First get current relation to get lock version if needed
-        try:
-            current_relation = await self.get_work_package_relation(relation_id)
-            lock_version = current_relation.get("lockVersion", 0)
-        except Exception:
-            lock_version = 0
+        current_relation = await self.get_work_package_relation(relation_id)
+        if "lag" in data:
+            _require_lag_support(
+                data.get("relation_type") or current_relation.get("type")
+            )
 
         # Prepare payload with lock version
-        payload = {"lockVersion": lock_version}
+        payload = {"lockVersion": current_relation.get("lockVersion", 0)}
 
         # Add fields to update
         if "relation_type" in data:
@@ -2054,9 +2068,7 @@ class OpenProjectClient:
         """Get a single work package activity (comment or change) by ID."""
         return await self._request("GET", f"/activities/{activity_id}")
 
-    async def update_activity(
-        self, activity_id: int, comment: str, internal: bool = False
-    ) -> dict:
+    async def update_activity(self, activity_id: int, comment: str) -> dict:
         """Edit the comment on an activity.
 
         The API expects comment as a plain string (not a formattable dict),
@@ -2065,7 +2077,7 @@ class OpenProjectClient:
         return await self._request(
             "PATCH",
             f"/activities/{activity_id}",
-            {"comment": comment, "internal": internal},
+            {"comment": comment},
         )
 
     async def get_available_assignees(self, work_package_id: int) -> dict:
@@ -2283,7 +2295,6 @@ class OpenProjectClient:
         payload: dict = {}
         for field in (
             "timeZone",
-            "wantsNewsletters",
             "commentSortDescending",
             "warnOnLeavingUnsaved",
             "autoHidePopups",

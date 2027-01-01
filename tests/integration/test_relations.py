@@ -51,6 +51,9 @@ async def test_relation_lifecycle(
         )
         assert updated.get("id") == r_id
 
+        with pytest.raises(ValueError, match="lag"):
+            await client.update_work_package_relation(r_id, {"lag": 2})
+
         # delete
         ok = await client.delete_work_package_relation(r_id)
         assert ok

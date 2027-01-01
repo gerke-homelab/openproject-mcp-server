@@ -47,7 +47,6 @@ class UpdateMyPreferencesInput(ToolInput):
     time_zone: str | None = Field(
         None, description="IANA timezone (e.g. 'America/New_York')"
     )
-    wants_newsletters: bool | None = Field(None, description="Subscribe to newsletters")
     comment_sort_descending: bool | None = Field(
         None, description="Sort comments newest-first"
     )
@@ -458,8 +457,6 @@ async def update_my_preferences(input: UpdateMyPreferencesInput) -> str:
         data: dict = {}
         if input.time_zone is not None:
             data["timeZone"] = input.time_zone
-        if input.wants_newsletters is not None:
-            data["wantsNewsletters"] = input.wants_newsletters
         if input.comment_sort_descending is not None:
             data["commentSortDescending"] = input.comment_sort_descending
         if input.warn_on_leaving_unsaved is not None:

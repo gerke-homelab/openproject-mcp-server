@@ -17,11 +17,15 @@ async def test_list_versions(client: OpenProjectClient, project_id: int) -> None
 
 async def test_version_lifecycle(client: OpenProjectClient, project_id: int) -> None:
     name = f"integration-test-version-{int(time.time())}"
-    result = await client.create_version(project_id, {"name": name})
+    result = await client.create_version(
+        project_id, {"name": name, "due_date": "2027-02-09"}
+    )
     v_id = result.get("id")
     assert v_id, f"No id in created version: {result}"
 
     try:
+        assert result["endDate"] == "2027-02-09"
+
         versions = extract_elements(await client.get_versions(project_id))
         ids = [v["id"] for v in versions]
         assert v_id in ids, f"Newly created version {v_id} not in list: {ids}"
