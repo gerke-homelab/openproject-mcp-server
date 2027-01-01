@@ -594,7 +594,9 @@ class OpenProjectClient:
                         delivery.status = response.status
                         headers = response.headers
                         if method != "GET" and 300 <= response.status < 400:
-                            raise self._redirected(method, url, response, delivery)
+                            raise self._redirected(
+                                method, url, response, delivery, is_write
+                            )
                         body = (await response.read()).decode(errors="replace")
                         logger.debug(f"Response status: {response.status}")
                 except (TimeoutError, aiohttp.ClientError) as e:
@@ -646,21 +648,27 @@ class OpenProjectClient:
         url: str,
         response: aiohttp.ClientResponse,
         delivery: _Delivery,
+        is_write: bool,
     ) -> Exception:
-        """Build the error for a redirect of a request that is not a GET."""
+        """Build the error for a redirect of a request that is not a GET.
+
+        A 302 or 303 can follow a completed write; the other redirects ask for the
+        same request at another address.
+        """
         try:
             address = urlsplit(urljoin(url, response.headers["Location"]))
             host = address.netloc.rpartition("@")[2]
         except (KeyError, ValueError):
             host = ""
         target = f"{address.scheme}://{host}" if host else "an unknown address"
-        failure = f"HTTP {response.status} redirect to {target}"
-        if delivery.is_resent:
-            return self._unconfirmed(method, None, failure)
-        return Exception(
-            f"{failure}. Nothing was written. Correct OPENPROJECT_URL: it must be the "
-            f"address that OpenProject answers on without a redirect."
+        failure = f"HTTP {response.status} redirect to {target}."
+        hint = (
+            "Correct OPENPROJECT_URL: it must be the address that OpenProject answers "
+            "on without a redirect."
         )
+        if is_write and (delivery.is_resent or response.status in (302, 303)):
+            return self._unconfirmed(method, None, f"{failure} {hint}")
+        return Exception(f"{failure} Nothing was written. {hint}")
 
     def _parse_body(
         self, method: str, status: int, body: str, is_write: bool

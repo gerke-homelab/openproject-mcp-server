@@ -351,9 +351,10 @@ async def test_rate_limited_upload_is_sent_again_with_its_body():
 @pytest.mark.parametrize("method", [*WRITES, "UPLOAD", "FORM"])
 async def test_redirected_write_is_an_error_and_is_not_followed(method, status):
     location = "Location: https://user:pw@other.test:8443/api?token=secret\r\n"
+    is_unknown = method != "FORM" and status in (302, 303)
     async with FakeOpenProject([reply(status, headers=location)]) as server:
         client = _client(server.port)
-        with pytest.raises(Exception, match="Nothing was written") as error:
+        with pytest.raises(Exception, match="HTTP 30") as error:
             if method == "UPLOAD":
                 await client.upload_attachment("work_packages", 1, b"data", "a.txt")
             elif method == "FORM":
@@ -361,11 +362,12 @@ async def test_redirected_write_is_an_error_and_is_not_followed(method, status):
             else:
                 await _call(server, method)
     text = str(error.value)
-    assert "https://other.test:8443" in text
+    assert f"HTTP {status} redirect to https://other.test:8443. " in text
     assert "OPENPROJECT_URL" in text
     assert "secret" not in text
     assert "pw" not in text
-    assert not isinstance(error.value, UnconfirmedWriteError)
+    assert isinstance(error.value, UnconfirmedWriteError) == is_unknown
+    assert ("Nothing was written" in text) != is_unknown
     assert len(server.requests) == 1
 
 
@@ -378,14 +380,23 @@ async def test_redirected_write_is_an_error_and_is_not_followed(method, status):
     ],
 )
 async def test_redirect_error_names_the_target_if_there_is_one(headers, target):
-    async with FakeOpenProject([reply(302, headers=headers)]) as server:
+    async with FakeOpenProject([reply(301, headers=headers)]) as server:
         with pytest.raises(Exception, match="Nothing was written") as error:
             await _call(server, "POST")
     assert f"redirect to {target}" in str(error.value)
 
 
+async def test_redirect_after_a_committed_create_is_unknown():
+    fault = reply(303, commit=True, headers="Location: /items/1\r\n")
+    async with FakeOpenProject([fault]) as server:
+        with pytest.raises(UnconfirmedWriteError, match="unknown"):
+            await _call(server, "POST")
+    assert server.commits == 1
+    assert server.requests == ["POST"]
+
+
 async def test_redirect_after_a_resent_delete_is_unknown():
-    faults = [DROP_AFTER_COMMIT, reply(302, headers="Location: /login\r\n")]
+    faults = [DROP_AFTER_COMMIT, reply(301, headers="Location: /login\r\n")]
     async with FakeOpenProject(faults) as server:
         with pytest.raises(UnconfirmedWriteError, match="unknown"):
             await _call(server, "DELETE")
