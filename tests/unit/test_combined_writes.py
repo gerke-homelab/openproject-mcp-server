@@ -382,7 +382,7 @@ async def test_dates_are_shown_without_a_remark_when_nothing_moved_them():
     assert "moved" not in text
 
 
-async def test_precedes_shows_the_dates_of_the_other_work_package():
+async def test_precedes_says_that_the_other_dates_can_move_and_names_none():
     def relation(key, data):
         answer = FakeServer.relation(key, data)
         answer["_embedded"]["to"].update(startDate="2027-02-04", dueDate="2027-02-15")
@@ -392,7 +392,9 @@ async def test_precedes_shows_the_dates_of_the_other_work_package():
     text = await server.run(
         create_work_package, _create(relations=[{"type": "precedes", "to_id": 12}])
     )
-    assert "OpenProject now schedules #12: 2027-02-04 to 2027-02-15" in text
+    assert "it can move the dates of #12" in text
+    assert "2027-02-04" not in text
+    assert "2027-02-15" not in text
     assert "moved the dates of #42" not in text
 
 

@@ -1050,10 +1050,7 @@ async def test_create_shows_the_dates_that_a_relation_moved(
     _, text = await create_with(
         **dates, relations=[{"type": "precedes", "to_id": other_id}]
     )
-    moved = await client.get_work_package(other_id)
-    assert (
-        f"now schedules #{other_id}: {moved['startDate']} to {moved['dueDate']}" in text
-    )
+    assert f"it can move the dates of #{other_id}" in text
 
 
 async def test_create_names_only_the_unknown_relation_target(create_with) -> None:

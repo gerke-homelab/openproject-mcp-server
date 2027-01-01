@@ -160,9 +160,7 @@ async def add_relations(
         if result.get("lag"):
             details += f", lag {result['lag']} days"
         if relation.type == "precedes":
-            details += (
-                f"; OpenProject now schedules #{relation.to_id}: {_date_range(other)}"
-            )
+            details += f"; it can move the dates of #{relation.to_id}"
         lines.append(f"- {statement}: {other.get('subject', 'Unknown')} ({details})")
 
     before, after = _date_range(created), _date_range(added.work_package)
