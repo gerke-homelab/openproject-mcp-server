@@ -1142,17 +1142,24 @@ class OpenProjectClient:
 
         return result
 
-    async def get_time_entries(self, filters: str | None = None) -> dict:
+    async def get_time_entries(
+        self,
+        filters: str | None = None,
+        offset: int | None = None,
+        page_size: int | None = None,
+    ) -> dict:
         """
         Retrieve time entries.
 
         Args:
             filters: Optional JSON-encoded filter string
+            offset: Row that the page starts at
+            page_size: Rows in the page; without it all pages are read
 
         Returns:
             Dict: API response containing time entries
         """
-        return await self._get_collection("/time_entries", filters)
+        return await self._get_collection("/time_entries", filters, offset, page_size)
 
     async def create_time_entry(self, data: dict) -> dict:
         """

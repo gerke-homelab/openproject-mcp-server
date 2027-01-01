@@ -108,6 +108,27 @@ async def test_time_entries_show_one_page_and_total_all():
     assert "next page" not in text
 
 
+async def test_time_entries_after_the_read_limit_are_reachable():
+    client, _ = paged_server(total=250)
+    with (
+        patch("src.client._COLLECTION_LIMIT", 100),
+        patch("src.tools.time_entries.get_client", return_value=client),
+    ):
+        text = await list_time_entries(offset=200)
+    assert "**Time Entry #200**" in text
+    assert text.count("**Time Entry #") == 20
+    assert "Showing 201-220 of 250 total" in text
+    assert "(only the first 100 of 250 matching entries)" in text
+
+
+async def test_time_entries_on_one_page_take_one_request():
+    client, requests = paged_server(total=20)
+    with patch("src.tools.time_entries.get_client", return_value=client):
+        text = await list_time_entries()
+    assert "(all 20 matching entries)" in text
+    assert len(requests) == 1
+
+
 @pytest.mark.parametrize(
     ("tool", "module", "args"),
     [
@@ -138,7 +159,7 @@ async def test_time_entries_say_when_the_total_is_partial():
         patch("src.tools.time_entries.get_client", return_value=client),
     ):
         text = await list_time_entries()
-    assert "(100 of 250 matching entries)" in text
+    assert "(only the first 100 of 250 matching entries)" in text
 
 
 async def test_report_data_lists_few_raw_items_and_counts_all():

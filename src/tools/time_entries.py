@@ -85,14 +85,20 @@ async def list_time_entries(
 
         filters_json = json.dumps(filters) if filters else None
 
-        result = await client.get_time_entries(filters_json)
-        entries = result.get("_embedded", {}).get("elements", [])
+        result = await client.get_time_entries(
+            filters_json, offset=offset, page_size=page_size
+        )
+        page = result.get("_embedded", {}).get("elements", [])
+        total = result.get("total", len(page))
 
-        if not entries:
+        if not total:
             return "No time entries found."
 
-        total = result.get("total", len(entries))
-        page = entries[offset : offset + page_size]
+        entries = page
+        if len(page) < total:
+            everything = await client.get_time_entries(filters_json)
+            entries = everything.get("_embedded", {}).get("elements", [])
+
         text = f"✅ **Found {total} time entr{'y' if total == 1 else 'ies'}:**\n\n"
 
         for entry in page:
@@ -115,10 +121,12 @@ async def list_time_entries(
 
         total_hours = sum(duration_hours(entry.get("hours")) for entry in entries)
         counted = (
-            f"all {total}" if len(entries) >= total else f"{len(entries)} of {total}"
+            f"all {total}"
+            if len(entries) >= total
+            else f"only the first {len(entries)} of {total}"
         )
         text += f"**Total Hours**: {total_hours:g} ({counted} matching entries)\n"
-        text += format_page_footer(offset, page_size, len(page), len(entries))
+        text += format_page_footer(offset, page_size, len(page), total)
 
         return text
 

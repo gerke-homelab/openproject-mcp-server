@@ -10,7 +10,7 @@ os.environ.setdefault("OPENPROJECT_API_KEY", "test-key")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from live_shapes import collection, time_entry
+from live_shapes import collection, paged_server, time_entry
 
 from src.tools.time_entries import (
     CreateTimeEntryInput,
@@ -53,11 +53,10 @@ async def test_list_shows_targets_and_sums_hours():
 
 
 async def test_total_hours_cover_entries_on_other_pages():
-    entries = [time_entry(i, "PT1H30M") for i in range(1, 31)]
-    with patch("src.tools.time_entries.get_client") as mock_get_client:
-        mock_client = AsyncMock()
-        mock_client.get_time_entries = AsyncMock(return_value=collection(*entries))
-        mock_get_client.return_value = mock_client
+    client, _ = paged_server(
+        total=30, element=lambda index: time_entry(index, "PT1H30M")
+    )
+    with patch("src.tools.time_entries.get_client", return_value=client):
         result = await list_time_entries()
     assert result.count("**Time Entry #") == 20
     assert "**Total Hours**: 45 (all 30 matching entries)" in result
