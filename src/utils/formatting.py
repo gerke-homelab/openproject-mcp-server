@@ -467,7 +467,10 @@ def format_page_footer(offset: int, page_size: int, shown: int, total: int) -> s
     end = offset + shown
     text = f"\n📄 **Pagination**: Showing {offset + 1}-{end} of {total} total\n"
     if end < total:
-        text += f"   Use `offset={offset + page_size}` to see next page\n"
+        text += (
+            f"   Use `offset={offset + page_size}, page_size={page_size}`"
+            " to see next page\n"
+        )
     return text
 
 

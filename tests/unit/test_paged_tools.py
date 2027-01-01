@@ -1,6 +1,7 @@
 """Unit tests for the size of list output: bounded pages and complete lists."""
 
 import json
+import re
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -8,6 +9,7 @@ from live_shapes import collection, paged_server
 
 from src.tools.documents import list_documents
 from src.tools.groups import list_groups
+from src.tools.hierarchy import list_work_package_children
 from src.tools.memberships import list_memberships
 from src.tools.placeholder_users import list_placeholder_users
 from src.tools.projects import get_subprojects, list_projects
@@ -23,6 +25,7 @@ from src.tools.users import (
 from src.tools.views import list_views
 from src.tools.watchers import list_available_watchers
 from src.tools.weekly_reports import GetReportDataInput, get_report_data
+from src.tools.work_packages import list_work_packages, search_work_packages
 from src.utils.formatting import format_page_footer
 
 ONE_PAGE = [
@@ -46,7 +49,7 @@ async def test_a_bounded_list_reads_and_shows_one_page(tool, module, args):
         text = await tool(**args, offset=20)
     assert text.count("- **") == 20
     assert "Showing 21-40 of 250 total" in text
-    assert "`offset=40`" in text
+    assert "`offset=40, page_size=20`" in text
     assert len(requests) == 1
     assert "pageSize=20&offset=2" in requests[0]
 
@@ -103,6 +106,29 @@ async def test_time_entries_show_one_page_and_total_all():
     assert "(all 250 matching entries)" in text
     assert "Showing 241-250 of 250 total" in text
     assert "next page" not in text
+
+
+@pytest.mark.parametrize(
+    ("tool", "module", "args"),
+    [
+        *ONE_PAGE,
+        (list_time_entries, "time_entries", {}),
+        (list_work_packages, "work_packages", {}),
+        (search_work_packages, "work_packages", {"query": "x"}),
+        (list_work_package_children, "hierarchy", {"work_package_id": 1}),
+    ],
+)
+async def test_the_hint_is_a_valid_call_for_the_next_page(tool, module, args):
+    client, _ = paged_server(total=250)
+    with patch(f"src.tools.{module}.get_client", return_value=client):
+        first = await tool(**args, page_size=30)
+        hint = re.search(r"Use `(.+)` to see next page", first)[1]
+        following = {
+            name: int(value)
+            for name, value in (pair.split("=") for pair in hint.split(", "))
+        }
+        second = await tool(**args, **following)
+    assert "Showing 31-60 of 250 total" in second
 
 
 async def test_time_entries_say_when_the_total_is_partial():
