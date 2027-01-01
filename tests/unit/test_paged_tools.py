@@ -5,12 +5,13 @@ import re
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from live_shapes import collection, paged_server
+from live_shapes import collection, link, paged_server, work_package
 
 from src.tools.documents import list_documents
 from src.tools.groups import list_groups
 from src.tools.hierarchy import list_work_package_children
 from src.tools.memberships import list_memberships
+from src.tools.notifications import list_notifications
 from src.tools.placeholder_users import list_placeholder_users
 from src.tools.projects import get_subprojects, list_projects
 from src.tools.relations import list_work_package_relations
@@ -63,7 +64,12 @@ async def test_an_offset_past_the_end_says_so(tool, module, args):
 
 
 @pytest.mark.parametrize(
-    ("tool", "module", "args"), [*ONE_PAGE, (list_time_entries, "time_entries", {})]
+    ("tool", "module", "args"),
+    [
+        *ONE_PAGE,
+        (list_time_entries, "time_entries", {}),
+        (list_notifications, "notifications", {}),
+    ],
 )
 async def test_a_page_size_above_the_maximum_is_refused(tool, module, args):
     client, requests = paged_server(total=3)
@@ -198,3 +204,42 @@ async def test_a_project_whose_parent_is_on_another_page_is_still_listed():
 
 def test_a_list_that_fits_one_page_has_no_footer():
     assert format_page_footer(0, 20, 20, 20) == ""
+
+
+@pytest.mark.parametrize("server_maximum", [10, 12, 100])
+@pytest.mark.parametrize(
+    ("tool", "module", "args"),
+    [
+        *ONE_PAGE,
+        (list_work_packages, "work_packages", {}),
+        (search_work_packages, "work_packages", {"query": "x"}),
+        (list_work_package_children, "hierarchy", {"work_package_id": 1}),
+        (list_time_entries, "time_entries", {}),
+    ],
+)
+async def test_the_next_page_hints_reach_every_row_once(
+    tool, module, args, server_maximum
+):
+    names = [f"row-{i:02}-" for i in range(45)]
+    client, _ = paged_server(
+        total=45,
+        max_page_size=server_maximum,
+        element=lambda i: {
+            **work_package(i + 1, names[i]),
+            "name": names[i],
+            "title": names[i],
+            "comment": {"raw": names[i]},
+            "_links": {"principal": link("users", i + 1, names[i])},
+        },
+    )
+    seen, offset = [], 0
+    with patch(f"src.tools.{module}.get_client", return_value=client):
+        while offset is not None:
+            text = await tool(**args, offset=offset, page_size=20)
+            rows = re.findall(r"row-\d\d-", text)
+            seen += sorted(set(rows))
+            last = offset + len(set(rows))
+            assert f"Showing {offset + 1}-{last} of 45 total" in text
+            hint = re.search(r"Use `offset=(\d+), page_size=20`", text)
+            offset = int(hint[1]) if hint else None
+    assert seen == names

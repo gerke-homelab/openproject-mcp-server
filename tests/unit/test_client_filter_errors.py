@@ -1,10 +1,12 @@
 """Unit tests for the error that a refused work-package query returns."""
 
+import inspect
 import json
+from typing import get_args, get_origin, get_type_hints
 
 import pytest
 
-from src.client import OpenProjectClient
+from src.client import OpenProjectAPIError, OpenProjectClient
 from tests.unit.test_client_retry import _FakeResponse, _FakeSession, _patch
 
 INVALID_QUERY = "urn:openproject-org:api:v3:errors:InvalidQuery"
@@ -96,3 +98,58 @@ async def test_errors_not_about_the_query_have_no_filter_hint(monkeypatch):
 
     assert "Not found." in message
     assert "Filters sent" not in message
+
+
+def _sample_arguments(method) -> dict:
+    samples = {int: 1, str: TYPE_FILTER, bool: True, list: ["1"], dict: {}}
+    arguments = {}
+    for name, hint in get_type_hints(method).items():
+        kinds = [get_origin(k) or k for k in (get_args(hint) or (hint,))]
+        if get_origin(hint) in (list, dict):
+            kinds = [get_origin(hint)]
+        if name != "return" and kinds[0] in samples:
+            arguments[name] = samples[kinds[0]]
+    return arguments
+
+
+async def _filtered_requests() -> dict[str, str]:
+    """Call each client method and return the error of each refused filter query."""
+    errors = {}
+    for name, method in inspect.getmembers(
+        OpenProjectClient, inspect.iscoroutinefunction
+    ):
+        if name.startswith("_"):
+            continue
+        client = _client()
+        refused = []
+
+        async def refuse(http_method, endpoint, data=None, refused=refused):
+            if "filters=" not in endpoint:
+                return {}
+            refused.append(endpoint)
+            body = json.dumps(_error(INVALID_QUERY, TYPE_MESSAGE))
+            raise OpenProjectAPIError("API Error 400", body)
+
+        client._request = refuse
+        error = ""
+        try:
+            await method(client, **_sample_arguments(method))
+        except Exception as e:
+            error = str(e)
+        if refused:
+            errors[name] = error
+    return errors
+
+
+async def test_every_filtered_request_reports_the_filters_it_sent():
+    errors = await _filtered_requests()
+
+    assert {
+        "get_news",
+        "get_notifications",
+        "get_queries",
+        "get_project_storages",
+        "get_work_packages",
+        "get_memberships",
+    } <= set(errors)
+    assert [name for name, e in errors.items() if "Filters sent: [" not in e] == []

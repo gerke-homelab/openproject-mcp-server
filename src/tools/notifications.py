@@ -2,7 +2,12 @@
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
-from src.utils.formatting import format_error, format_failure, format_incomplete
+from src.utils.formatting import (
+    format_error,
+    format_failure,
+    format_incomplete,
+    validate_pagination,
+)
 
 
 @tracked_tool(
@@ -23,6 +28,9 @@ async def list_notifications(
     """
     try:
         import json
+
+        if err := validate_pagination(0, page_size):
+            return err
 
         client = get_client()
 

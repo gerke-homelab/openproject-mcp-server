@@ -62,3 +62,21 @@ async def test_a_page_size_reads_only_that_page():
     assert [e["id"] for e in result["_embedded"]["elements"]] == list(range(40, 60))
     assert result["total"] == 250
     assert requests == ["/users?pageSize=20&offset=3"]
+
+
+@pytest.mark.parametrize("server_maximum", [7, 10, 15, 20, 100])
+@pytest.mark.parametrize("offset", [0, 20, 40, 60])
+async def test_a_page_holds_the_requested_rows_for_every_server_maximum(
+    offset, server_maximum
+):
+    client, _ = paged_server(total=45, max_page_size=server_maximum)
+    result = await client.get_work_packages(offset=offset, page_size=20)
+    rows = [element["id"] for element in result["_embedded"]["elements"]]
+    assert rows == list(range(45))[offset : offset + 20]
+    assert (result["total"], result["count"]) == (45, len(rows))
+
+
+async def test_all_pages_are_read_for_a_low_server_maximum():
+    client, _ = paged_server(total=45, max_page_size=7)
+    result = await client.get_work_packages()
+    assert [e["id"] for e in result["_embedded"]["elements"]] == list(range(45))
