@@ -201,10 +201,13 @@ except RuntimeError as e:
 
 
 def main() -> None:
-    """Entrypoint for the `openproject-mcp` CLI script: stdio, or HTTP if configured."""
+    """Entrypoint for the `openproject-mcp` CLI script: stdio, or HTTP if configured.
+
+    The FastMCP banner asks PyPI for a newer FastMCP, and blocks the start.
+    """
     global _remote
     if _http is None:
-        mcp.run(transport="stdio")
+        mcp.run(transport="stdio", show_banner=False)
         return
 
     from src.remote import RemoteAccess, serve
