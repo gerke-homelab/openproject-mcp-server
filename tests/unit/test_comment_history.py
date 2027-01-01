@@ -140,6 +140,13 @@ async def test_newest_is_decided_by_date_not_by_the_order_of_the_api():
     assert "b" * BUDGET in history
 
 
+async def test_the_higher_id_is_newer_when_two_comments_share_a_time():
+    history = await _history(_comment(72, "b" * BUDGET), _comment(71, "a" * BUDGET))
+
+    assert "- #71 " in history
+    assert f"> {'b' * BUDGET}\n" in history
+
+
 async def test_an_activity_with_only_field_changes_gets_no_entry():
     history = await _history(_changes(70, 2), _comment(71, "Hello", 2))
 

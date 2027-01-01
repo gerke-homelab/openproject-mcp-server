@@ -156,14 +156,16 @@ def _format_comment_history(
     """
     comments = sorted(
         (a for a in activities if comment_text(a)),
-        key=lambda a: a.get("createdAt") or "",
+        key=lambda a: (a.get("createdAt") or "", a.get("id") or 0),
     )
     first_full = 0
     if not all_comments:
-        sizes = [len(comment_text(a)) for a in comments]
-        first_full = max(len(comments) - 1, 0)
-        while first_full and sum(sizes[first_full - 1 :]) <= _COMMENT_BUDGET:
-            first_full -= 1
+        total = 0
+        for index in range(len(comments) - 1, -1, -1):
+            total += len(comment_text(comments[index]))
+            if total > _COMMENT_BUDGET:
+                first_full = min(index + 1, len(comments) - 1)
+                break
 
     text = "" if comments else "_No comments._\n"
     if first_full:
