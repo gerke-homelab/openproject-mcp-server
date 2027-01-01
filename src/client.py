@@ -347,16 +347,14 @@ class OpenProjectClient:
 
                         return response_json
 
-                except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+                except (TimeoutError, aiohttp.ClientError) as e:
                     # Network-level error: retry the transient ones too. aiohttp's
-                    # ClientTimeout surfaces as asyncio.TimeoutError (NOT a
-                    # ClientError subclass), so it must be caught explicitly —
-                    # a request timeout is exactly the transient failure retry is
-                    # meant to cover. (3.11+: asyncio.TimeoutError == TimeoutError.)
+                    # ClientTimeout surfaces as TimeoutError (NOT a ClientError
+                    # subclass), so it must be caught explicitly — a request
+                    # timeout is exactly the transient failure retry is meant to
+                    # cover.
                     err_label = (
-                        "Timeout"
-                        if isinstance(e, asyncio.TimeoutError)
-                        else "Network error"
+                        "Timeout" if isinstance(e, TimeoutError) else "Network error"
                     )
                     last_error = f"{err_label} accessing {url}: {e!s}"
                     if attempt < self._MAX_RETRIES - 1:
@@ -1811,11 +1809,9 @@ class OpenProjectClient:
                                 )
                             )
                         return response_json
-                except (_aiohttp.ClientError, asyncio.TimeoutError) as e:
+                except (TimeoutError, _aiohttp.ClientError) as e:
                     err_label = (
-                        "Timeout"
-                        if isinstance(e, asyncio.TimeoutError)
-                        else "Network error"
+                        "Timeout" if isinstance(e, TimeoutError) else "Network error"
                     )
                     last_error = f"{err_label} during upload to {url}: {e!s}"
                     if attempt < self._MAX_RETRIES - 1:
