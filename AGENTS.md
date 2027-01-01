@@ -14,6 +14,12 @@ uv run pytest --tb=short -q
 # Single test
 uv run pytest tests/unit/test_connection_tools.py::test_test_connection -v
 
+# Coverage of the unit tests; fails below `fail_under` in pyproject.toml
+uv run pytest --cov
+
+# Known advisories in every package that uv.lock pins
+uv run python scripts/audit_dependencies.py
+
 # Integration tests (requires OPENPROJECT_URL + OPENPROJECT_API_KEY in env or tests/integration/.env)
 uv run pytest tests/integration -m integration -v
 
@@ -73,6 +79,10 @@ See `env_example.txt` for the full list. Required at runtime: `OPENPROJECT_URL`,
 - **Unit tests** (`tests/unit/`): mock `get_client` at the tool module level (`patch("src.tools.<module>.get_client")`). Set `OPENPROJECT_URL` and `OPENPROJECT_API_KEY` env vars at module top before importing from `src`.
 - **Integration tests** (`tests/integration/`): marked `@pytest.mark.integration`, use live fixtures from `conftest.py`. Never hardcode IDs — use the session-scoped fixtures (`project_id`, `wp_type_id`, etc.).
 - CI and local both use `uv sync --dev` (dependency-groups key).
+
+## CI gates
+
+The required `test` check also needs the `coverage` and `dependency-audit` jobs in `ci.yml`. See "Coverage" and "Dependency audit" in `CONTRIBUTING.md` for the rules, and for how to accept an advisory in `accepted-advisories.toml`.
 
 ## Git workflow
 

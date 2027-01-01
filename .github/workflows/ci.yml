@@ -67,7 +67,7 @@ jobs:
           version: "0.14.0"
 
       - name: Install dependencies
-        run: uv sync --dev
+        run: uv sync --dev --locked
 
       - name: Ruff lint
         run: uv run ruff check .
@@ -128,7 +128,7 @@ jobs:
 
       - name: Install dependencies
         if: env.CODE == 'true'
-        run: uv sync --dev
+        run: uv sync --dev --locked
 
       - name: Run tests
         if: env.CODE == 'true'
@@ -137,19 +137,88 @@ jobs:
           OPENPROJECT_URL: http://test.example.com
           OPENPROJECT_API_KEY: test-key
 
-  # Always runs, so the required `test` context reports even when the matrix
-  # is skipped, cancelled or partly failed; it passes only if every cell did.
+  coverage:
+    needs: detect-changes
+    if: ${{ !cancelled() }}
+    env:
+      CODE: >-
+        ${{ github.event_name != 'pull_request'
+        || needs.detect-changes.result != 'success'
+        || needs.detect-changes.outputs.code == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        if: env.CODE == 'true'
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        if: env.CODE == 'true'
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.14.0"
+
+      - name: Install dependencies
+        if: env.CODE == 'true'
+        run: uv sync --dev --locked
+
+      - name: Measure coverage
+        if: env.CODE == 'true'
+        run: uv run pytest --cov --tb=short -q
+
+  dependency-audit:
+    needs: detect-changes
+    if: ${{ !cancelled() }}
+    env:
+      CODE: >-
+        ${{ github.event_name != 'pull_request'
+        || needs.detect-changes.result != 'success'
+        || needs.detect-changes.outputs.code == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        if: env.CODE == 'true'
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Install uv
+        if: env.CODE == 'true'
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.14.0"
+
+      - name: Install dependencies
+        if: env.CODE == 'true'
+        run: uv sync --dev --locked
+
+      - name: Audit what this change adds to the lock
+        if: env.CODE == 'true'
+        run: uv run python scripts/audit_dependencies.py --base HEAD^1
+
+  # Always runs, so the required `test` context reports even when a job it
+  # needs is skipped, cancelled or failed; it passes only if every one passed.
   test:
-    needs: test-matrix
+    needs: [test-matrix, coverage, dependency-audit]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     permissions: {}
     steps:
-      - name: Require every matrix cell
+      - name: Require the matrix, the coverage limit and the dependency audit
         env:
-          MATRIX_RESULT: ${{ needs.test-matrix.result }}
+          RESULTS: >-
+            ${{ needs.test-matrix.result }} ${{ needs.coverage.result }}
+            ${{ needs.dependency-audit.result }}
         run: |
-          if [ "${MATRIX_RESULT}" != "success" ]; then
-            echo "test matrix result: ${MATRIX_RESULT}" >&2
-            exit 1
-          fi
+          for result in ${RESULTS}; do
+            if [ "${result}" != "success" ]; then
+              echo "matrix, coverage and audit results: ${RESULTS}" >&2
+              exit 1
+            fi
+          done

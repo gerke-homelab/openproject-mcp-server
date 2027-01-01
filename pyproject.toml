@@ -60,13 +60,25 @@ markers = [
     "integration: live tests requiring OPENPROJECT_URL and OPENPROJECT_API_KEY",
 ]
 
+[tool.coverage.run]
+branch = true
+source = ["src"]
+
+[tool.coverage.report]
+fail_under = 60
+precision = 1
+show_missing = true
+skip_covered = true
+
 [dependency-groups]
 dev = [
     "certifi>=2026.11.20",
     "mypy>=2.5.0",
+    "pip-audit>=2.10.1",
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
+    "pytest-cov>=7.1.0",
     "ruff>=0.17.8",
 ]
 
