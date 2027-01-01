@@ -12,6 +12,7 @@ import os
 import re
 import ssl
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from typing import Any, ClassVar
 from urllib.parse import quote
 
@@ -162,29 +163,41 @@ def _is_same_date(sent: str, stored: str) -> bool:
     return False
 
 
+def _canonical_url(url: str) -> str:
+    """Lowercase the scheme and host, and add the scheme that OpenProject adds."""
+    url = url.strip()
+    if not re.match(r"[a-z][a-z0-9+.-]*://", url, re.IGNORECASE):
+        url = f"http://{url}"
+    scheme, _, rest = url.partition("://")
+    authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    user, at, host = authority.rpartition("@")
+    return f"{scheme.lower()}://{user}{at}{host.lower()}{rest[len(authority) :]}"
+
+
 def _is_stored(sent: Any, stored: Any, field_type: str | None) -> bool:
     """Tell whether a stored value is the sent value after server-side casting.
 
-    Formatted text is compared only as empty or not empty. OpenProject casts
-    numbers, rewrites dates to YYYY-MM-DD, and adds or lowercases a URL scheme.
+    OpenProject stores text unchanged, including line breaks and edge spaces. It
+    casts numbers, rounds a float field to double precision, rewrites dates to
+    YYYY-MM-DD, and adds or lowercases a URL scheme.
     """
     sent, stored = _text_or_value(sent), _text_or_value(stored)
     if _is_empty(sent) or _is_empty(stored):
         return _is_empty(sent) and _is_empty(stored)
-    if field_type == "Formattable":
-        return True
     if field_type == "Date":
         return _is_same_date(str(sent), stored)
-    if field_type in ("Integer", "Float"):
+    if field_type == "Integer":
+        try:
+            return Decimal(sent) == Decimal(stored)
+        except (InvalidOperation, TypeError, ValueError):
+            return False
+    if field_type == "Float":
         try:
             return float(sent) == float(stored)
         except (TypeError, ValueError):
             return False
     if field_type == "Link":
-        url, stored_url = str(sent).strip().lower(), str(stored).lower()
-        return stored_url in (url, f"http://{url}")
-    if isinstance(sent, str) and isinstance(stored, str):
-        return sent.split() == stored.split()
+        return _canonical_url(str(sent)) == _canonical_url(str(stored))
     return bool(sent == stored)
 
 
@@ -240,7 +253,6 @@ _BUILT_IN_TYPES = {
     "startDate": "Date",
     "dueDate": "Date",
     "date": "Date",
-    "description": "Formattable",
     "percentageDone": "Integer",
 }
 
@@ -1068,9 +1080,11 @@ class OpenProjectClient:
         if internal:
             payload["internal"] = internal
 
-        return await self._request(
+        result = await self._request(
             "POST", f"/work_packages/{work_package_id}/activities", payload
         )
+        _verify_stored(result, {"comment": payload["comment"]}, "Comment", "created")
+        return result
 
     async def get_work_package_activities(self, work_package_id: int) -> dict:
         """
@@ -2074,11 +2088,10 @@ class OpenProjectClient:
         The API expects comment as a plain string (not a formattable dict),
         even though it returns comment as {"format": "markdown", "raw": "..."}.
         """
-        return await self._request(
-            "PATCH",
-            f"/activities/{activity_id}",
-            {"comment": comment},
-        )
+        payload = {"comment": comment}
+        result = await self._request("PATCH", f"/activities/{activity_id}", payload)
+        _verify_stored(result, payload, "Comment", "updated")
+        return result
 
     async def get_available_assignees(self, work_package_id: int) -> dict:
         """List users eligible to be assigned to a work package."""

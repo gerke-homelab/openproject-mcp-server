@@ -8,7 +8,12 @@ import pytest
 
 from src.client import OpenProjectClient, ValueNotStoredError
 from src.tools.hierarchy import remove_work_package_parent, set_work_package_parent
-from src.tools.work_packages import assign_work_package, unassign_work_package
+from src.tools.watchers import update_activity
+from src.tools.work_packages import (
+    add_work_package_comment,
+    assign_work_package,
+    unassign_work_package,
+)
 
 SCHEMA = {
     "type": {"_embedded": {"allowedValues": [{"id": 1, "name": "Task"}]}},
@@ -105,6 +110,12 @@ async def test_milestone_date_that_differs_is_reported():
             "percentageDone: asked for 40, stored 100",
         ),
         ({"subject": "new"}, {"subject": "old"}, "asked for 'new', stored 'old'"),
+        ({"subject": "a  b"}, {"subject": "a b"}, "asked for 'a  b', stored 'a b'"),
+        (
+            {"description": "new"},
+            {"description": {"raw": "old"}},
+            "description: asked for 'new', stored 'old'",
+        ),
         (
             {"description": "text"},
             {"description": {"raw": ""}},
@@ -161,7 +172,12 @@ async def _update_custom_field(field_type, sent, stored):
         ("Float", "2.50", 2.5),
         ("Integer", " 42 ", 42),
         ("Boolean", False, False),
-        ("String", "a\r\nb ", "a\nb"),
+        ("Float", "3.14159265358979323846", 3.141592653589793),
+        ("Float", 12345678901234567890, 1.2345678901234567e19),
+        ("Integer", "042", 42),
+        ("Integer", "1_000", 1000),
+        ("Integer", 9007199254740993, 9007199254740993),
+        ("String", "a\r\nb  c ", "a\r\nb  c "),
         ("String", "1e-05", "1e-05"),
         ("Date", "2027-02-01T10:00:00Z", "2027-02-01"),
         ("Date", "20270201", "2027-02-01"),
@@ -169,7 +185,9 @@ async def _update_custom_field(field_type, sent, stored):
         ("Date", "2027-032", "2027-02-01"),
         ("Link", "example.com", "http://example.com"),
         ("Link", "HTTPS://Example.com/A", "https://Example.com/A"),
-        ("Formattable", "same", {"raw": "normalised"}),
+        ("Link", "example.com/?u=http://B", "http://example.com/?u=http://B"),
+        ("Link", "mailto:A@b.c", "mailto:A@b.c"),
+        ("Formattable", "\n a\r\nb \n", {"raw": "\n a\r\nb \n"}),
     ],
 )
 async def test_value_that_the_server_only_reformats_is_a_success(
@@ -183,10 +201,21 @@ async def test_value_that_the_server_only_reformats_is_a_success(
     [
         ("Float", 5, 5.1),
         ("Integer", "0x1F", 0),
+        ("Integer", 9007199254740993, 9007199254740992),
         ("Boolean", True, False),
         ("String", "1", "1.0"),
+        ("String", "one\ntwo", "one two"),
+        ("String", "one  two", "one two"),
+        ("String", "one ", "one"),
+        ("Formattable", "new", {"raw": "old"}),
+        ("Formattable", "a\nb", {"raw": "a b"}),
         ("Date", "20270201", "2027-02-02"),
         ("Link", "https://example.com/a", "https://example.com/b"),
+        ("Link", "https://example.com/A", "https://example.com/a"),
+        ("Link", "https://example.com/?q=A", "https://example.com/?q=a"),
+        ("Link", "https://example.com/#A", "https://example.com/#a"),
+        ("Link", "https://A@example.com/", "https://a@example.com/"),
+        ("Link", "https://example.com/", "http://example.com/"),
     ],
 )
 async def test_value_that_the_server_changed_is_reported(field_type, sent, stored):
@@ -252,6 +281,20 @@ async def test_single_field_tools_say_that_the_write_happened(tool, arguments, l
         text = await tool(*arguments)
     assert "Work package #42 was updated" in text
     assert "Do not repeat the call" in text
+    assert "Failed to" not in text
+
+
+@pytest.mark.parametrize(
+    ("tool", "outcome"),
+    [(add_work_package_comment, "created"), (update_activity, "updated")],
+)
+async def test_comment_tools_report_a_text_that_was_not_stored(tool, outcome):
+    client, _ = _client(stored={"comment": {"raw": "old"}})
+    module = importlib.import_module(tool.__module__)
+    with patch.object(module, "get_client", return_value=client):
+        text = await tool(42, "new")
+    assert f"Comment #42 was {outcome}" in text
+    assert "comment: asked for 'new', stored 'old'" in text
     assert "Failed to" not in text
 
 

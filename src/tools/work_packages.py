@@ -1021,7 +1021,7 @@ async def add_work_package_comment(
         return text
 
     except Exception as e:
-        return format_error(f"Failed to add comment: {e!s}")
+        return format_failure("add comment", e)
 
 
 @tracked_tool(

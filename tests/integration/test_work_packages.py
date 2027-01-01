@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from src.client import OpenProjectClient, ValueNotStoredError
+from src.client import OpenProjectClient, ValueNotStoredError, _verify_stored
 from src.tools.work_packages import (
     UpdateWorkPackageInput,
     unassign_work_package,
@@ -780,6 +780,87 @@ async def test_boolean_field_refuses_a_value_that_is_not_a_boolean(
         await client.update_work_package(
             fresh_wp, {"custom_fields": {"customField4": value}}
         )
+
+
+RAW_TEXTS = {
+    "crlf": "a\r\nb\r\n\r\nc",
+    "trailing spaces": "a  \nb \n",
+    "blank edge lines": "\n\n a\nb \n\n",
+    "inner whitespace": "a    b\n\n\n\nc\td",
+    "macro": '{{child_pages}} <macro class="toc"></macro>',
+    "mention": '<mention class="mention" data-id="99999" data-type="user">@X</mention>',
+    "html": "<script>alert(1)</script><b>b</b> &amp; & <",
+    "emoji": "\U0001f600 \u2764\ufe0f e\u0301",
+    "long": "lorem ipsum " * 9000,
+}
+
+
+@pytest.mark.parametrize("text", RAW_TEXTS.values(), ids=RAW_TEXTS.keys())
+async def test_text_is_stored_unchanged(
+    client: OpenProjectClient, fresh_wp: int, text: str
+) -> None:
+    fields = {"customField2": text, "customField3": text}
+    await client.update_work_package(
+        fresh_wp,
+        {"subject": text[:255], "description": text, "custom_fields": fields},
+    )
+    wp = await client.get_work_package(fresh_wp)
+    assert wp["subject"] == text[:255]
+    assert wp["description"]["raw"] == text
+    assert wp["customField2"] == text
+    assert wp["customField3"]["raw"] == text
+
+    comment = await client.add_work_package_comment(fresh_wp, text)
+    assert comment["comment"]["raw"] == text
+    edited = await client.update_activity(comment["id"], f"{text}!")
+    assert edited["comment"]["raw"] == f"{text}!"
+
+
+@pytest.mark.parametrize(
+    ("field", "field_type", "value", "similar"),
+    [
+        ("customField2", "String", "one\ntwo", "one two"),
+        ("customField3", "Formattable", "one  two", "one two"),
+        ("customField8", "Integer", 9007199254740993, 9007199254740992),
+        ("customField6", "Float", 0.30000000000000004, 0.3),
+        ("customField9", "Link", "https://example.com/A", "https://example.com/a"),
+    ],
+)
+async def test_similar_value_in_the_server_response_is_reported(
+    client: OpenProjectClient,
+    fresh_wp: int,
+    field: str,
+    field_type: str,
+    value: object,
+    similar: object,
+) -> None:
+    await client.update_work_package(fresh_wp, {"custom_fields": {field: value}})
+    response = await client.update_work_package(
+        fresh_wp, {"custom_fields": {field: similar}}
+    )
+    schema = {field: {"type": field_type}}
+    _verify_stored(response, {field: similar}, "Work package", "updated", schema)
+    with pytest.raises(ValueNotStoredError, match=field):
+        _verify_stored(response, {field: value}, "Work package", "updated", schema)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("customField6", "3.14159265358979323846"),
+        ("customField6", 12345678901234567890),
+        ("customField6", "1e3"),
+        ("customField8", "042"),
+        ("customField8", "+42"),
+        ("customField9", "HTTPS://User@Example.com:443/Ab?Q=X#Fr"),
+        ("customField9", "example.com/?u=http://B"),
+        ("customField9", "mailto:A@b.c"),
+    ],
+)
+async def test_other_notation_of_the_same_value_raises_no_alarm(
+    client: OpenProjectClient, fresh_wp: int, field: str, value: object
+) -> None:
+    await client.update_work_package(fresh_wp, {"custom_fields": {field: value}})
 
 
 async def _closed_status_id(client: OpenProjectClient, wp_id: int) -> int:
