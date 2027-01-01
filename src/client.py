@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, ClassVar
-from urllib.parse import quote
+from urllib.parse import quote, urljoin, urlsplit
 
 import aiohttp
 import truststore
@@ -76,7 +76,6 @@ class _Delivery:
     """
 
     sends: int = 0
-    redirects: int = 0
     status: int | None = None
 
     @property
@@ -85,21 +84,17 @@ class _Delivery:
 
     @property
     def is_resent(self) -> bool:
-        return self.sends > 1 + self.redirects
+        return self.sends > 1
 
 
 def _delivery_trace() -> aiohttp.TraceConfig:
-    """Record each send and redirect in the request's ``_Delivery``."""
+    """Count each send in the request's ``_Delivery``."""
 
     async def count_send(session: Any, context: Any, params: Any) -> None:
         context.trace_request_ctx.sends += 1
 
-    async def count_redirect(session: Any, context: Any, params: Any) -> None:
-        context.trace_request_ctx.redirects += 1
-
     trace = aiohttp.TraceConfig()
     trace.on_request_headers_sent.append(count_send)
-    trace.on_request_redirect.append(count_redirect)
     return trace
 
 
@@ -524,6 +519,9 @@ class OpenProjectClient:
         not happen: Puma, for example, answers 503 when a shutdown interrupts a
         running request.
 
+        Only a GET follows redirects. aiohttp changes a redirected POST into a
+        GET, whose answer looks like the success of the write.
+
         Args:
             method: HTTP method
             endpoint: API endpoint path
@@ -551,6 +549,7 @@ class OpenProjectClient:
                 request_params: dict[str, Any] = {
                     "method": method,
                     "url": url,
+                    "allow_redirects": method == "GET",
                     "trace_request_ctx": delivery,
                     **build_content(),
                 }
@@ -560,6 +559,8 @@ class OpenProjectClient:
                     async with session.request(**request_params) as response:
                         delivery.status = response.status
                         headers = response.headers
+                        if method != "GET" and 300 <= response.status < 400:
+                            raise self._redirected(method, url, response, delivery)
                         body = await response.text()
                         logger.debug(f"Response status: {response.status}")
                 except (TimeoutError, aiohttp.ClientError) as e:
@@ -604,6 +605,28 @@ class OpenProjectClient:
                     f"retry {attempt}/{self._MAX_RETRIES - 1} in {delay:.1f}s"
                 )
                 await asyncio.sleep(delay)
+
+    def _redirected(
+        self,
+        method: str,
+        url: str,
+        response: aiohttp.ClientResponse,
+        delivery: _Delivery,
+    ) -> Exception:
+        """Build the error for a redirect of a request that is not a GET."""
+        try:
+            address = urlsplit(urljoin(url, response.headers["Location"]))
+            host = address.netloc.rpartition("@")[2]
+        except (KeyError, ValueError):
+            host = ""
+        target = f"{address.scheme}://{host}" if host else "an unknown address"
+        failure = f"HTTP {response.status} redirect to {target}"
+        if delivery.is_resent:
+            return self._unconfirmed(method, None, failure)
+        return Exception(
+            f"{failure}. Nothing was written. Correct OPENPROJECT_URL: it must be the "
+            f"address that OpenProject answers on without a redirect."
+        )
 
     def _parse_body(
         self, method: str, status: int, body: str, is_write: bool

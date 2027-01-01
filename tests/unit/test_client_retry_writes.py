@@ -39,6 +39,7 @@ class FakeOpenProject:
         self.items = {1: {"id": 1, "lockVersion": 0}}
         self.commits = 0
         self.requests = []
+        self.heads = []
         self._writers = []
 
     async def __aenter__(self):
@@ -91,6 +92,7 @@ class FakeOpenProject:
         raw = await reader.readexactly(length)
         data = json.loads(raw) if raw.startswith(b"{") else None
         self.requests.append(method)
+        self.heads.append(head)
         fault = self.faults.pop(0) if self.faults else OK
 
         if isinstance(fault, tuple):
@@ -325,3 +327,65 @@ async def test_rate_limited_upload_is_sent_again_with_its_body():
         )
     assert server.requests == ["POST", "POST"]
     assert server.commits == 1
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+@pytest.mark.parametrize("method", [*WRITES, "UPLOAD", "FORM"])
+async def test_redirected_write_is_an_error_and_is_not_followed(method, status):
+    location = "Location: https://user:pw@other.test:8443/api?token=secret\r\n"
+    async with FakeOpenProject([reply(status, headers=location)]) as server:
+        client = _client(server.port)
+        with pytest.raises(Exception, match="Nothing was written") as error:
+            if method == "UPLOAD":
+                await client.upload_attachment("work_packages", 1, b"data", "a.txt")
+            elif method == "FORM":
+                await client._request("POST", "/work_packages/form", {})
+            else:
+                await _call(server, method)
+    text = str(error.value)
+    assert "https://other.test:8443" in text
+    assert "OPENPROJECT_URL" in text
+    assert "secret" not in text
+    assert "pw" not in text
+    assert not isinstance(error.value, UnconfirmedWriteError)
+    assert len(server.requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("headers", "target"),
+    [
+        ("", "an unknown address"),
+        ("Location: /login\r\n", "http://127.0.0.1:"),
+        ("Location: http://[bad\r\n", "an unknown address"),
+    ],
+)
+async def test_redirect_error_names_the_target_if_there_is_one(headers, target):
+    async with FakeOpenProject([reply(302, headers=headers)]) as server:
+        with pytest.raises(Exception, match="Nothing was written") as error:
+            await _call(server, "POST")
+    assert f"redirect to {target}" in str(error.value)
+
+
+async def test_redirect_after_a_resent_delete_is_unknown():
+    faults = [DROP_AFTER_COMMIT, reply(302, headers="Location: /login\r\n")]
+    async with FakeOpenProject(faults) as server:
+        with pytest.raises(UnconfirmedWriteError, match="unknown"):
+            await _call(server, "DELETE")
+    assert server.requests == ["DELETE", "DELETE"]
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
+async def test_get_redirect_to_another_origin_does_not_carry_the_api_key(host):
+    async with FakeOpenProject() as other:
+        location = f"Location: http://{host}:{other.port}/api/v3/items/1\r\n"
+        async with FakeOpenProject([reply(302, headers=location)]) as server:
+            assert (await _call(server, "GET"))["id"] == 1
+    assert "authorization:" in server.heads[0]
+    assert "authorization:" not in other.heads[0]
+
+
+async def test_get_follows_a_redirect_on_the_same_origin():
+    fault = reply(302, headers="Location: /api/v3/items/1\r\n")
+    async with FakeOpenProject([fault]) as server:
+        assert (await _call(server, "GET"))["id"] == 1
+    assert "authorization:" in server.heads[1]
