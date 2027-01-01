@@ -12,6 +12,7 @@ from src.tools.tool_input import ToolInput
 from src.utils.formatting import (
     format_error,
     format_failure,
+    format_notes,
     format_page_footer,
     format_success,
     validate_pagination,
@@ -122,7 +123,7 @@ async def update_document(input: UpdateDocumentInput) -> str:
         d = await client.update_document(input.document_id, data)
         text = format_success(f"Document #{input.document_id} updated.\n\n")
         text += f"**Title**: {d.get('title', 'N/A')}\n"
-        return text
+        return text + format_notes(d)
 
     except Exception as e:
         return format_failure(f"update document #{input.document_id}", e)

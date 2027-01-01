@@ -79,7 +79,7 @@ class FakeOpenProject:
     def _commit(self, method, data):
         if method == "POST":
             new_id = max(self.items, default=0) + 1
-            self.items[new_id] = {"id": new_id, "lockVersion": 0}
+            self.items[new_id] = {"id": new_id, "lockVersion": 0, **(data or {})}
             self.commits += 1
             return 201, self.items[new_id]
         if 1 not in self.items:
@@ -112,6 +112,9 @@ class FakeOpenProject:
                 length = int(line.split(":")[1])
         raw = await reader.readexactly(length)
         data = json.loads(raw) if raw.startswith(b"{") else None
+        if "multipart/form-data" in head:
+            file = raw.rpartition(b"\r\n\r\n")[2].partition(b"\r\n--")[0]
+            data = {"fileSize": len(file)}
         self.requests.append(method)
         self.heads.append(head)
         fault = self.faults.pop(0) if self.faults else OK

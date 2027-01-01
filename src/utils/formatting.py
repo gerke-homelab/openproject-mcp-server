@@ -22,6 +22,7 @@ __all__ = [
     "format_incomplete",
     "format_news_detail",
     "format_news_list",
+    "format_notes",
     "format_page_footer",
     "format_project_list",
     "format_project_status",
@@ -120,8 +121,14 @@ def format_relation_for(rel: dict[str, Any], work_package_id: int) -> str:
 
 
 def format_project_status(project: dict) -> str:
-    """Return the name of the project status, or "not set"."""
-    return (project.get("_links", {}).get("status") or {}).get("title") or "not set"
+    """Return the name of the project status, or why there is none.
+
+    OpenProject leaves the link out if the user has no permission to see it.
+    """
+    links = project.get("_links", {})
+    if "status" not in links:
+        return "not visible to this user"
+    return (links["status"] or {}).get("title") or "not set"
 
 
 def comment_text(activity: dict[str, Any]) -> str:
@@ -574,6 +581,18 @@ def format_success(message: str) -> str:
         Formatted success string with ✅ prefix
     """
     return f"✅ {message}"
+
+
+def format_notes(resource: dict) -> str:
+    """Format what the caller must know about a write that succeeded.
+
+    Args:
+        resource: The answer of a write method of the client
+
+    Returns:
+        str: One line for each note, or an empty string
+    """
+    return "".join(f"\n⚠️ {note}" for note in resource.get("_notes", []))
 
 
 def validate_pagination(

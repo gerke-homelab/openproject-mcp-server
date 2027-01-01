@@ -140,16 +140,17 @@ async def test_read_recovers_after_a_network_failure(server):
 
 async def test_rate_limited_upload_waits_as_long_as_the_server_asks(server):
     _, delays = server(
-        _Response(429, headers={"Retry-After": "7"}), _Response(201, '{"id": 9}')
+        _Response(429, headers={"Retry-After": "7"}),
+        _Response(201, '{"fileSize": 4}'),
     )
 
-    assert await _upload(_client()) == {"id": 9}
+    assert await _upload(_client()) == {"fileSize": 4}
     assert delays == [7.0]
 
 
 @both
 async def test_requests_go_through_the_configured_proxy(server, send):
-    session, _ = server(_Response(200, '{"id": 5}'))
+    session, _ = server(_Response(200, '{"id": 5, "fileSize": 4}'))
 
     await send(_client(proxy="http://proxy.test:3128"))
 
@@ -163,7 +164,7 @@ async def test_empty_response_is_an_empty_result(server):
 
 
 async def test_upload_sends_the_file_with_its_metadata(server):
-    session, _ = server(_Response(201, '{"id": 9}'))
+    session, _ = server(_Response(201, '{"fileSize": 4}'))
 
     await _upload(_client())
 

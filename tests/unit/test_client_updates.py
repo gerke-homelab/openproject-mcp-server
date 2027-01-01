@@ -34,7 +34,7 @@ async def test_update_without_a_lock_version_sends_one_request(
 
     async def fake_request(verb, endpoint, body=None):
         requests.append((verb, endpoint, body))
-        return {"id": 7}
+        return {"id": 7, **(body or {})}
 
     client._request = fake_request  # type: ignore[method-assign]
     await getattr(client, method)(7, data)

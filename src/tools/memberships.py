@@ -10,6 +10,7 @@ from src.tools.tool_input import ToolInput
 from src.utils.formatting import (
     format_error,
     format_failure,
+    format_notes,
     format_page_footer,
     format_success,
     validate_pagination,
@@ -232,7 +233,7 @@ async def create_membership(input: CreateMembershipInput) -> str:
             roles = [r.get("name", "Unknown") for r in embedded["roles"]]
             text += f"**Roles**: {', '.join(roles)}\n"
 
-        return text
+        return text + format_notes(result)
 
     except Exception as e:
         return format_failure("create membership", e)
@@ -275,7 +276,7 @@ async def update_membership(input: UpdateMembershipInput) -> str:
             roles = [r.get("name", "Unknown") for r in embedded["roles"]]
             text += f"**Roles**: {', '.join(roles)}\n"
 
-        return text
+        return text + format_notes(result)
 
     except Exception as e:
         return format_failure("update membership", e)

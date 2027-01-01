@@ -66,7 +66,7 @@ class _Server:
             PROJECT: {"id": 1, "name": "Parent"},
             PROJECTS: collection({"id": 2, "name": "Child", "active": True}),
             FORM: {"_type": "Form"},
-            UPLOAD: {"id": 3},
+            UPLOAD: {"id": 3, "fileSize": 1},
         }
 
     async def handle(self, request: web.Request) -> web.Response:
@@ -336,7 +336,7 @@ async def test_upload_has_a_longer_time_limit_than_other_requests():
             await asyncio.sleep(max(0, limit.remaining()))
             assert limit.remaining() <= 0
             server.arrived["released"].set()
-            assert await asyncio.wait_for(upload, 10) == {"id": 3}
+            assert await asyncio.wait_for(upload, 10) == {"id": 3, "fileSize": 1}
 
 
 @pytest.mark.parametrize("method", ["GET", "PATCH"])

@@ -13,6 +13,7 @@ from src.client import (
     OpenProjectAPIError,
     OpenProjectClient,
     UnconfirmedWriteError,
+    ValueNotStoredError,
     _require_lag_support,
 )
 from src.tools.tool_input import ToolInput
@@ -122,10 +123,10 @@ async def _add_relations(
 ) -> AddedRelations:
     """Create the relations of a work package that was created a moment ago.
 
-    A refused relation does not stop the others. Any other error does, because
-    each further request could wait for the same timeout while the caller does
-    not know yet that the work package exists. The text gives the call for each
-    relation that was not created.
+    A refused relation, or one that lost a value, does not stop the others. Any
+    other error does, because each further request could wait for the same timeout
+    while the caller does not know yet that the work package exists. The text
+    gives the call for each relation that was not created.
     """
     wp_id = created["id"]
     added = AddedRelations(work_package=created)
@@ -142,8 +143,12 @@ async def _add_relations(
         if is_stopped:
             lines.append(f"- ❌ Not sent: {statement}. To create it, {call}")
             continue
+        not_stored: ValueNotStoredError | None = None
         try:
             result = await client.create_work_package_relation(request.api_data())
+        except ValueNotStoredError as e:
+            not_stored = e
+            result = e.resource
         except Exception as e:
             added.is_complete = False
             is_stopped = not isinstance(e, OpenProjectAPIError)
@@ -158,6 +163,11 @@ async def _add_relations(
         ends = {end.get("id"): end for end in embedded_resources(result).values()}
         other = ends.get(relation.to_id, {})
         added.work_package = {**added.work_package, **ends.get(wp_id, {})}
+        if not_stored:
+            added.is_complete = False
+            failure = format_failure("create relation", not_stored)
+            lines.append(f"- {statement}: {failure}")
+            continue
         details = f"relation #{result.get('id')}"
         if result.get("lag"):
             details += f", lag {result['lag']} days"

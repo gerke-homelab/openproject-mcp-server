@@ -67,7 +67,9 @@ expires = 2030-01-31
 
 1. Find or create the module in `src/tools/` for the API domain
 2. Add client methods to `src/client.py` — verify against `GET /api/v3/spec.json` on your instance first.
-   A tool cannot call `client._request` (ruff `SLF001`)
+   A tool cannot call `client._request` (ruff `SLF001`). A method that writes calls `_verify_stored`
+   on the answer, because OpenProject can answer with success and ignore a value
+   (`test_client_writes_are_compared.py`)
 3. Add the `@tracked_tool` decorator with all required tags (see tag convention below)
 4. Register the module in `src/server.py`. Each public function in `src/tools/` must be a tool that
    `list_capabilities` shows (`test_tool_registration.py`): start the name of a helper with an
