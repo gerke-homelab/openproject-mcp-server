@@ -68,7 +68,7 @@ def new_york_evening(monkeypatch):
 
 async def _call(tool: str, arguments: dict) -> str:
     async with Client(server.mcp) as mcp_client:
-        return (await mcp_client.call_tool(tool, arguments)).data
+        return (await mcp_client.call_tool(tool, arguments)).content[0].text
 
 
 async def _sent(op_client, tool: str, **arguments) -> list[dict]:
