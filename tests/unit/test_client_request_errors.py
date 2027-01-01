@@ -20,6 +20,9 @@ class _Response:
     async def text(self):
         return self._body
 
+    async def read(self):
+        return self._body.encode()
+
 
 class _Session:
     def __init__(self, outcomes):
