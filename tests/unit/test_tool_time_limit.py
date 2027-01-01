@@ -97,7 +97,7 @@ async def failure_of(client, method, path, seconds):
     """Return the error of a request in a call that has ``seconds`` left."""
     with time_limit(seconds), pytest.raises(Exception) as error:
         await asyncio.wait_for(client._request(method, path), SAFETY)
-    assert not isinstance(error.value, asyncio.TimeoutError)
+    assert not isinstance(error.value, TimeoutError)
     return error.value
 
 

@@ -113,22 +113,21 @@ async def test_failed_upload_keeps_the_server_error(server):
 
 @both
 @pytest.mark.parametrize(
-    ("failure", "label"),
+    ("failure", "message"),
     [
-        (aiohttp.ClientConnectionError("refused"), "Network error"),
-        (TimeoutError("slow"), "Timeout"),
+        (aiohttp.ClientConnectionError("refused"), "Network error .*: refused"),
+        (TimeoutError("slow"), "Timeout .*: no complete answer in"),
     ],
 )
 async def test_network_failure_is_raised_without_the_api_key(
-    server, send, failure, label
+    server, send, failure, message
 ):
     client = _client()
     server(*[failure] * client._MAX_RETRIES)
 
-    with pytest.raises(Exception, match=label) as error:
+    with pytest.raises(Exception, match=message) as error:
         await send(client)
 
-    assert str(failure) in str(error.value)
     assert API_KEY not in str(error.value)
     assert client._encode_api_key() not in str(error.value)
 
