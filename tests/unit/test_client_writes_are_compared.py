@@ -15,7 +15,6 @@ NOT_COMPARED = {
     "_request": "it gives the answer to the method that compares it",
     "_upload_request": "it gives the answer to the method that compares it",
     "add_watcher": "the answer is the user, not the list of watchers",
-    "create_file_links": "OpenProject refuses it: the file data is not in originData",
     "execute_custom_action": "it sends no value; the action decides what changes",
     "mark_all_notifications_read": "the answer has no body",
     "mark_notification_read": "the answer has no body",

@@ -483,7 +483,13 @@ _FIELDS_HIDDEN_WITHOUT_PERMISSION = {
 }
 
 _DEFAULT_REMEDY = "Do not repeat the call; correct the stored values if necessary."
-_REMEDIES = {"Attachment": "Delete the attachment and upload it again."}
+_REMEDIES = {
+    "Attachment": "Delete the attachment and upload it again.",
+    "The list of file links": (
+        "A file that was linked already keeps its old data. To change it, delete the "
+        "file link and create it again."
+    ),
+}
 
 
 def _verify_stored(
@@ -629,6 +635,15 @@ def _relation_seen_from(work_package_id: int, relation: dict) -> dict:
         **relation,
         "type": _REVERSE_RELATION_TYPES.get(relation_type, relation_type),
         "_links": {**links, "from": links["to"], "to": links.get("from")},
+    }
+
+
+def _values_by_file(files: list[dict]) -> dict[str, Any]:
+    """Return each value of the linked files under a name that is unique."""
+    return {
+        f"{name} of file {file['id']}": value
+        for file in files
+        for name, value in file.items()
     }
 
 
@@ -3047,31 +3062,40 @@ class OpenProjectClient:
         return await self._request("GET", f"/file_links/{file_link_id}")
 
     async def create_file_links(
-        self, work_package_id: int, storage_id: int, file_infos: list[dict]
+        self, work_package_id: int, storage_id: int, files: list[dict]
     ) -> dict:
         """Create file links on a work package.
 
-        Each item in file_infos should have: originId (str), name (str),
-        mimeType (str), createdAt (ISO str), lastModifiedAt (ISO str),
-        fileSize (int), originData (dict).
+        Args:
+            work_package_id: The work package ID
+            storage_id: The ID of the storage that holds the files
+            files: The ``originData`` of each file: ``id`` and ``name``, and
+                optionally ``mimeType``, ``createdAt`` and ``lastModifiedAt``
         """
-        elements = [
-            {
-                "_type": "FileLink",
-                "originData": f.get("originData", {}),
-                "storageUrl": f.get("storageUrl", ""),
-                "_links": {
-                    "storageUrl": {"href": f.get("storageUrl", "")},
-                    "storage": {"href": f"/api/v3/storages/{storage_id}"},
-                },
-                **{k: v for k, v in f.items() if k not in ("originData", "storageUrl")},
-            }
-            for f in file_infos
-        ]
+        links = {"storage": _link_to("storages", storage_id)}
+        elements = [{"originData": file, "_links": links} for file in files]
         payload = {"_type": "Collection", "_embedded": {"elements": elements}}
-        return await self._request(
+        result = await self._request(
             "POST", f"/work_packages/{work_package_id}/file_links", payload
         )
+        sent = _values_by_file(files)
+        _verify_stored(
+            _values_by_file(
+                [
+                    link["originData"]
+                    for link in result.get("_embedded", {}).get("elements", [])
+                ]
+            ),
+            sent,
+            "The list of file links",
+            "saved",
+            {
+                name: {"type": "DateTime"}
+                for name in sent
+                if name.startswith(("createdAt ", "lastModifiedAt "))
+            },
+        )
+        return result
 
     async def delete_file_link(self, file_link_id: int) -> bool:
         """Delete a file link by ID."""

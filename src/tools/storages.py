@@ -18,18 +18,31 @@ from src.utils.formatting import (
 )
 
 
+class FileToLink(ToolInput):
+    originId: str = Field(..., description="ID of the file in the storage")
+    name: str = Field(..., description="Name of the file in the storage")
+    mimeType: str | None = Field(
+        None,
+        description="MIME type; for a folder 'application/x-op-directory'",
+    )
+    createdAt: str | None = Field(
+        None, description="ISO 8601 time, for example 2027-02-01T09:00:00Z"
+    )
+    lastModifiedAt: str | None = Field(
+        None, description="ISO 8601 time, for example 2027-02-01T09:00:00Z"
+    )
+
+
 class CreateFileLinksInput(ToolInput):
     work_package_id: int = Field(
         ..., description="Work package ID to attach files to", gt=0
     )
     storage_id: int = Field(..., description="Storage ID (from list_storages)", gt=0)
-    files: list[dict] = Field(
+    files: list[FileToLink] = Field(
         ...,
-        description=(
-            "List of file objects from the storage. Each must have: "
-            "originId (str), name (str), mimeType (str), "
-            "createdAt and lastModifiedAt (ISO datetime strings), fileSize (int)."
-        ),
+        description="Files of the storage to link",
+        min_length=1,
+        max_length=20,
     )
 
 
@@ -199,22 +212,31 @@ async def create_file_links(input: CreateFileLinksInput) -> str:
     """Attach file links from a storage to a work package.
 
     Requires a configured file storage. Use list_storages to find the storage_id,
-    then supply file metadata from that storage's file browser.
+    then supply file metadata from that storage's file browser. A file that is
+    linked already keeps its link and the old data of that link.
 
     Args:
         input: Work package ID, storage ID, and list of file objects to link
 
     Returns:
-        Success message with the number of file links created
+        Success message with the number of linked files
     """
     try:
         client = get_client()
+        files = [
+            {
+                "id": file.originId,
+                **file.model_dump(exclude={"originId"}, exclude_none=True),
+            }
+            for file in input.files
+        ]
         result = await client.create_file_links(
-            input.work_package_id, input.storage_id, input.files
+            input.work_package_id, input.storage_id, files
         )
-        created = result.get("_embedded", {}).get("elements", [])
+        linked = result.get("_embedded", {}).get("elements", [])
         return format_success(
-            f"Created {len(created)} file link(s) on work package #{input.work_package_id}."
+            f"Work package #{input.work_package_id} has links to {len(linked)} "
+            f"file(s) of this call."
         )
 
     except Exception as e:

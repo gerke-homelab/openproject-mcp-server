@@ -40,6 +40,7 @@ from src.tools.relations import (
     update_work_package_relation,
 )
 from src.tools.reminders import create_reminder
+from src.tools.storages import CreateFileLinksInput, create_file_links
 from src.tools.time_entries import (
     CreateTimeEntryInput,
     UpdateTimeEntryInput,
@@ -615,3 +616,79 @@ async def test_role_that_was_not_sent_is_a_note(write):
     assert "✅" in text
     assert "not store" not in text
     assert "roles that were not sent, for example from a group: 'Title' (id 5)" in text
+
+
+def _files_answer(*origin_data):
+    return {
+        "_type": "Collection",
+        "_embedded": {"elements": [{"id": 9, "originData": o} for o in origin_data]},
+    }
+
+
+FILE = {
+    "originId": "5503",
+    "name": "logo.png",
+    "mimeType": "image/png",
+    "createdAt": "2026-12-19T09:42:10Z",
+    "lastModifiedAt": "2026-12-20T15:00:13.987+01:00",
+}
+STORED_FILE = {
+    "id": "5503",
+    "name": "logo.png",
+    "mimeType": "image/png",
+    "createdAt": "2026-12-19T09:42:10.000Z",
+    "lastModifiedAt": "2026-12-20T14:00:13.987Z",
+    "createdByName": None,
+}
+
+
+def _links(*files):
+    return [CreateFileLinksInput(work_package_id=5, storage_id=1, files=[*files])]
+
+
+async def test_file_data_is_sent_where_openproject_reads_it():
+    client = _client(None)
+    client._request = AsyncMock(return_value=_files_answer(STORED_FILE))
+    with patch("src.tools.storages.get_client", return_value=client):
+        text = await create_file_links(*_links(FILE))
+    assert text == "✅ Work package #5 has links to 1 file(s) of this call."
+    (method, endpoint, payload), _ = client._request.call_args
+    assert (method, endpoint) == ("POST", "/work_packages/5/file_links")
+    origin_data = {k: v for k, v in FILE.items() if k != "originId"}
+    assert payload["_embedded"]["elements"] == [
+        {
+            "originData": {"id": "5503", **origin_data},
+            "_links": {"storage": {"href": "/api/v3/storages/1"}},
+        }
+    ]
+
+
+async def test_old_data_of_a_file_that_was_linked_already_is_reported():
+    stored = _files_answer(
+        STORED_FILE, {"id": "404", "name": "old.txt", "mimeType": None}
+    )
+    text = await _run(
+        create_file_links,
+        _links(FILE, {"originId": "404", "name": "new.txt"}),
+        stored,
+    )
+    assert "name of file 404: asked for 'new.txt', stored 'old.txt'" in text
+    assert "delete the file link and create it again" in text
+    assert "5503" not in text
+    assert "not found" not in text
+
+
+async def test_answer_without_the_files_is_not_a_failed_write():
+    text = await _run(create_file_links, _links(FILE), {"_type": "Collection"})
+    assert "The list of file links was saved, but OpenProject did not store" in text
+    assert "name of file 5503: asked for 'logo.png', stored nothing" in text
+    assert "Failed to" not in text
+
+
+@pytest.mark.parametrize(
+    "file",
+    [{"name": "a.txt"}, {"originId": "1"}, {**FILE, "fileSize": 5}],
+)
+def test_file_data_that_openproject_refuses_or_drops_is_refused(file):
+    with pytest.raises(ValidationError):
+        _links(file)
