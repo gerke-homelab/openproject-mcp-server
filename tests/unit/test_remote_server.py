@@ -53,6 +53,7 @@ def server(servers):
     good.idp.ttl = 3600
     good.idp.refuse_exchange = None
     good.idp.refuse_refresh = None
+    good.idp.omits_exchanged_scope = False
     good.idp.granted_api_scope = "api_v3"
     good.idp.is_down = False
 
@@ -362,6 +363,12 @@ async def test_a_wrong_provider_setup_is_not_blamed_on_the_user(server):
         assert "Log in again" not in text
     assert "invalid_target" in refused
     assert "api_v3" in unscoped
+
+
+async def test_an_exchange_without_a_scope_grants_what_was_requested(server):
+    server.idp.omits_exchanged_scope = True
+    async with server.client(Login(server, "alice")) as client:
+        assert await whoami(client) == "alice"
 
 
 @pytest.mark.parametrize("error", ["temporarily_unavailable", "server_error"])

@@ -74,6 +74,7 @@ class FakeIdentityProvider:
         self.ttl = 3600
         self.refuse_exchange: str | None = None
         self.refuse_refresh: str | None = None
+        self.omits_exchanged_scope = False
         self.is_down = False
         self.refresh_delay = 0.0
         self.refreshes_started = 0
@@ -223,14 +224,12 @@ class FakeIdentityProvider:
             return _json({"error": "invalid_grant"}, 400)
         self.grants.append((EXCHANGE, user))
         scope = f"openid {self.granted_api_scope}".strip()
-        return _json(
-            {
-                "access_token": self._mint(OPENPROJECT_CLIENT, user, scope),
-                "token_type": "Bearer",
-                "expires_in": self.ttl,
-                "scope": scope,
-            }
-        )
+        body = {
+            "access_token": self._mint(OPENPROJECT_CLIENT, user, scope),
+            "token_type": "Bearer",
+            "expires_in": self.ttl,
+        }
+        return _json(body if self.omits_exchanged_scope else body | {"scope": scope})
 
 
 class FakeOpenProject:

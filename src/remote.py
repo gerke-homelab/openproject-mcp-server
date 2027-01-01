@@ -38,6 +38,7 @@ logger = logging.getLogger(__name__)
 
 _LOGIN_SCOPES = ["openid", "offline_access"]
 _API_SCOPE = "api_v3"
+_EXCHANGE_SCOPE = f"openid {_API_SCOPE}"
 _ALGORITHM = "RS256"
 _REGISTRATION_TTL_SECONDS = 90 * 24 * 3600
 _MAX_CONNECTIONS = 200
@@ -96,7 +97,7 @@ class TokenExchange:
             "subject_token": subject_token,
             "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
             "audience": self._settings.openproject_client_id,
-            "scope": f"openid {_API_SCOPE}",
+            "scope": _EXCHANGE_SCOPE,
         }
         try:
             async with (
@@ -134,7 +135,7 @@ class TokenExchange:
                 f"({error or f'HTTP {status}'}). An administrator must check the "
                 "provider's setup."
             )
-        if _API_SCOPE not in str(body.get("scope", "")).split():
+        if _API_SCOPE not in str(body.get("scope", _EXCHANGE_SCOPE)).split():
             logger.error("Token exchange returned no %s scope", _API_SCOPE)
             raise SignInError(
                 f"The identity provider did not grant the {_API_SCOPE} scope. An "
