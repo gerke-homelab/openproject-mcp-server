@@ -156,7 +156,7 @@ def _text_or_value(value: Any) -> Any:
 
 
 def _is_empty(value: Any) -> bool:
-    return value is None or (isinstance(value, str) and not value.strip())
+    return value is None or value == ""
 
 
 _DATE_FORMATS = ("%Y-%m-%d", "%Y%m%d", "%G-W%V-%u", "%Y-%j")
@@ -183,14 +183,20 @@ def _canonical_url(url: str) -> str:
     return f"{scheme.lower()}://{user}{at}{host.lower()}{rest[len(authority) :]}"
 
 
+_BLANK_IS_NULL_TYPES = ("Date", "Integer", "Float", "Link")
+
+
 def _is_stored(sent: Any, stored: Any, field_type: str | None) -> bool:
     """Tell whether a stored value is the sent value after server-side casting.
 
     OpenProject stores text unchanged, including line breaks and edge spaces. It
     casts numbers, rounds a float field to double precision, rewrites dates to
-    YYYY-MM-DD, and adds or lowercases a URL scheme.
+    YYYY-MM-DD, and adds or lowercases a URL scheme. It stores blank text as null
+    in a field that is not text. Of an object, only the sent keys are compared.
     """
     sent, stored = _text_or_value(sent), _text_or_value(stored)
+    if field_type in _BLANK_IS_NULL_TYPES and isinstance(sent, str):
+        sent = sent.strip()
     if _is_empty(sent) or _is_empty(stored):
         return _is_empty(sent) and _is_empty(stored)
     if field_type == "Date":
@@ -207,6 +213,8 @@ def _is_stored(sent: Any, stored: Any, field_type: str | None) -> bool:
             return False
     if field_type == "Link":
         return _canonical_url(str(sent)) == _canonical_url(str(stored))
+    if isinstance(sent, dict) and isinstance(stored, dict):
+        return all(stored.get(key) == value for key, value in sent.items())
     return bool(sent == stored)
 
 

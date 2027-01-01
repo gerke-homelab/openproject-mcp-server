@@ -336,11 +336,19 @@ async def test_pause_reminders_is_sent_as_an_object():
     assert "Paused from 2035-01-01 to 2035-01-02" in text
 
 
-async def test_end_of_the_reminder_pause_needs_no_dates():
+@pytest.mark.parametrize(
+    "days",
+    [
+        {},
+        {"firstDay": None, "lastDay": None},
+        {"firstDay": "2035-01-01", "lastDay": "2035-01-02"},
+    ],
+)
+async def test_end_of_the_reminder_pause_needs_no_dates(days):
     text, writes = await _run(
         update_my_preferences,
         UpdateMyPreferencesInput(pause_reminders={"enabled": False}),
-        {"pauseReminders": {"enabled": False}},
+        {"pauseReminders": {"enabled": False, **days}},
     )
     assert writes[0][2] == {"pauseReminders": {"enabled": False}}
     assert "✅" in text
@@ -398,6 +406,25 @@ async def test_preference_is_sent_under_its_api_name(fields, sent):
     )
     assert writes == [("PATCH", "/my_preferences", sent)]
     assert "✅" in text
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        {"enabled": False, "firstDay": "2035-01-01", "lastDay": "2035-01-02"},
+        {"enabled": True, "firstDay": "2035-01-01", "lastDay": "2035-01-03"},
+        {"enabled": True, "firstDay": "2035-01-01"},
+    ],
+)
+async def test_reminder_pause_that_is_not_stored_is_an_error(stored):
+    pause = {"enabled": True, "first_day": "2035-01-01", "last_day": "2035-01-02"}
+    text, _ = await _run(
+        update_my_preferences,
+        UpdateMyPreferencesInput(pause_reminders=pause),
+        {"pauseReminders": stored},
+    )
+    assert "pauseReminders: asked for" in text
+    assert "✅" not in text
 
 
 async def test_preference_that_is_not_stored_is_an_error():
