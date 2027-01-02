@@ -10,32 +10,43 @@ os.environ.setdefault("OPENPROJECT_API_KEY", "test-key")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import pytest
 from tool_failure import failure
 
 from src.tools import connection
 
+ROOT = {
+    "_type": "Root",
+    "instanceName": "Example",
+    "coreVersion": "17.7.2",
+    "_links": {"user": {"href": "/api/v3/users/42", "title": "Ada Lovelace"}},
+}
 
-async def test_test_connection():
-    with patch("src.tools.connection.get_client") as mock_get_client:
-        mock_client = AsyncMock()
-        mock_client.test_connection = AsyncMock(
-            return_value={
-                "instanceVersion": "17.5.1",
-                "coreVersion": "17",
-                "_type": "Root",
-            }
-        )
-        mock_get_client.return_value = mock_client
-        result = await connection.test_connection()
-        assert "✅" in result, f"Expected ✅ in result, got: {result}"
-        assert "API connection successful!" in result, (
-            f"Expected success message, got: {result}"
-        )
-        assert "**Instance Version**:" in result, (
-            f"Expected Instance Version in result, got: {result}"
-        )
-        assert "17.5.1" in result, f"Expected version in result, got: {result}"
-        print("✅ test_test_connection passed")
+
+async def _test_connection(root):
+    client = AsyncMock()
+    client.test_connection.return_value = root
+    with patch("src.tools.connection.get_client", return_value=client):
+        return await connection.test_connection()
+
+
+async def test_test_connection_names_the_user_and_the_instance():
+    assert await _test_connection(ROOT) == (
+        "✅ API connection successful!\n\n"
+        "**User**: Ada Lovelace (ID 42)\n"
+        "**Instance**: Example\n"
+        "**Core Version**: 17.7.2\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("missing", "line"), [("coreVersion", "Core Version"), ("_links", "User")]
+)
+async def test_test_connection_leaves_out_what_openproject_does_not_send(missing, line):
+    text = await _test_connection({k: v for k, v in ROOT.items() if k != missing})
+    assert "API connection successful" in text
+    assert line not in text
+    assert "Unknown" not in text
 
 
 async def test_permissions_of_no_user_are_an_error():

@@ -10,7 +10,9 @@ pytestmark = pytest.mark.integration
 async def test_connection(client: OpenProjectClient) -> None:
     result = await client.test_connection()
     assert isinstance(result, dict)
-    assert "_type" in result or "instanceVersion" in result or "coreVersion" in result
+    assert result["_type"] == "Root"
+    assert result["instanceName"]
+    assert result["_links"]["user"]["title"]
 
 
 async def test_check_permissions(client: OpenProjectClient) -> None:

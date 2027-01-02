@@ -297,9 +297,15 @@ class FakeOpenProject:
             "name": caller,
             "login": caller,
             "status": "active",
-            "instanceVersion": "17.7.2",
         }
-        answer = self.resources[path](caller) if path in self.resources else user
+        root = {
+            "_type": "Root",
+            "instanceName": "OpenProject",
+            "coreVersion": "17.7.2",
+            "_links": {"user": {"href": "/api/v3/users/1", "title": caller}},
+        }
+        default = user if path.strip("/") else root
+        answer = self.resources[path](caller) if path in self.resources else default
         if method == "POST" and path.endswith("/attachments"):
             answer = _stored_file(headers, raw)
         cookie = {"Set-Cookie": f"login={caller}; Path=/"}
