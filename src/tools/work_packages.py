@@ -35,7 +35,7 @@ from src.utils.formatting import (
     format_work_package_list,
     validate_pagination,
 )
-from src.utils.hal import activity_author, resolve_user_names
+from src.utils.hal import activity_author, embedded_resources, resolve_user_names
 from src.utils.id_filters import IdList, id_filter
 
 logger = logging.getLogger(__name__)
@@ -647,7 +647,7 @@ async def _complete_create(
         )
     text += f"**Subject**: {wp_subject}\n"
 
-    embedded = result.get("_embedded", {})
+    embedded = embedded_resources(result)
     if "type" in embedded:
         text += f"**Type**: {embedded['type'].get('name', 'Unknown')}\n"
     if "status" in embedded:
@@ -815,7 +815,7 @@ async def update_work_package(input: UpdateWorkPackageInput) -> str:
         wp_subject = result.get("subject")
 
         details = f"**Subject**: {wp_subject}\n"
-        embedded = result.get("_embedded", {})
+        embedded = embedded_resources(result)
         if "type" in embedded:
             details += f"**Type**: {embedded['type'].get('name', 'Unknown')}\n"
         if "status" in embedded:

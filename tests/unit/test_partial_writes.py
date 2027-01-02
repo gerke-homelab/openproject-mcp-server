@@ -62,9 +62,6 @@ FAULTS = {
     "null": (201, None),
     "list": (201, [1]),
     "other object": (201, {"a": 1}),
-    "embedded null": (201, {"id": 5, "_embedded": None}),
-    "embedded list": (201, {"id": 5, "_embedded": [1]}),
-    "end null": (201, {"id": 5, "_embedded": {"from": None}}),
 }
 
 

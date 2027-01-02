@@ -17,6 +17,7 @@ from src.client import (
 )
 from src.tools.tool_input import ToolInput
 from src.utils.formatting import RELATION_WORDS, format_failure
+from src.utils.hal import embedded_resources
 
 _API_TYPES = {words: api_type for api_type, words in RELATION_WORDS.items()}
 _OPPOSITES = {
@@ -154,7 +155,7 @@ async def add_relations(
                 )
             continue
 
-        ends = {end.get("id"): end for end in result.get("_embedded", {}).values()}
+        ends = {end.get("id"): end for end in embedded_resources(result).values()}
         other = ends.get(relation.to_id, {})
         added.work_package = {**added.work_package, **ends.get(wp_id, {})}
         details = f"relation #{result.get('id')}"

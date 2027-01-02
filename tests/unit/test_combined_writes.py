@@ -424,21 +424,30 @@ async def test_create_answer_without_an_id_is_unknown_and_sends_no_relation(rela
     ],
     ids=str,
 )
-async def test_unreadable_relation_answer_keeps_the_id_of_the_new_work_package(answer):
+async def test_relation_with_unreadable_details_is_reported_as_created(answer):
     server = FakeServer(relation=answer)
-    text = await server.run(
-        create_work_package, _create(relations=[{"type": "blocks", "to_id": 12}])
-    )
-    assert "Work package #42 was created. Do not repeat" in text
-    assert "Failed to create" not in text
-    assert "No relation was created" not in text
+    relations = [{"type": "blocks", "to_id": 12}, {"type": "follows", "to_id": 13}]
+    text = await server.run(create_work_package, _create(relations=relations))
+    assert "Work package #42 created successfully" in text
+    assert "- #42 blocks #12: Unknown (relation #1)" in text
+    assert "- #42 follows #13: Unknown (relation #1)" in text
+    assert "❌" not in text
 
 
-async def test_unreadable_update_answer_sends_no_comment():
-    server = FakeServer(**{UPDATE: {**WORK_PACKAGE, "_embedded": {"type": None}}})
+@pytest.mark.parametrize("embedded", [None, [], {"type": None}], ids=str)
+async def test_update_with_unreadable_details_is_reported_and_commented(embedded):
+    server = FakeServer(**{UPDATE: {**WORK_PACKAGE, "_embedded": embedded}})
     text = await server.run(update_work_package, _update(subject="new", comment="done"))
-    assert "The comment was not added" in text
-    assert COMMENT not in [key for key, _ in server.requests]
+    assert "Work package #42 updated successfully" in text
+    assert "**Comment**: added" in text
+    assert "❌" not in text
+
+
+@pytest.mark.parametrize("embedded", [None, [], {"type": None}], ids=str)
+async def test_create_with_unreadable_details_is_reported_as_created(embedded):
+    server = FakeServer(**{CREATE: {**WORK_PACKAGE, "_embedded": embedded}})
+    text = await server.run(create_work_package, _create())
+    assert "Work package #42 created successfully" in text
 
 
 async def test_precedes_says_that_the_other_dates_can_move_and_names_none():
