@@ -10,6 +10,8 @@ from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ClearableInput, ToolInput
 from src.utils.formatting import (
+    change_texts,
+    comment_text,
     format_error,
     format_failure,
     format_incomplete,
@@ -1025,11 +1027,16 @@ async def list_work_package_activities(work_package_id: int) -> str:
                 text += "  🔒 Internal comment\n"
 
             # Show details of changes (if available)
-            details = activity.get("details", [])
-            if details:
+            changes = change_texts(activity)
+            if changes:
                 text += "  Changes:\n"
-                for detail in details[:3]:  # Show max 3 changes
-                    text += f"    - {detail}\n"
+                for change in changes[:3]:
+                    text += f"    - {change}\n"
+                if len(changes) > 3:
+                    text += (
+                        f"    - {len(changes) - 3} more:"
+                        f" `get_activity` with ID {activity_id}\n"
+                    )
 
             text += "\n"
 
@@ -1040,7 +1047,7 @@ async def list_work_package_activities(work_package_id: int) -> str:
 
 
 @tracked_tool(tags={"read", "work-packages", "work-packages-read", "get_work_package"})
-async def get_work_package(work_package_id: int) -> str:
+async def get_work_package(work_package_id: int, all_comments: bool = False) -> str:
     """Get full details of a single work package by ID.
 
     Returns all fields the AI needs to understand and act on a work package:
@@ -1050,6 +1057,11 @@ async def get_work_package(work_package_id: int) -> str:
 
     Args:
         work_package_id: ID of the work package to retrieve
+        all_comments: Show every comment in full. By default a long history
+            has older comments as one line each, except those labelled [DECISION]
+            or [NAME:DECISION]. A line can hide a decision without the label: read
+            all, or one with get_activity, before you act on a decision or change
+            the plan.
 
     Returns:
         Full detail formatted as markdown
@@ -1095,10 +1107,17 @@ async def get_work_package(work_package_id: int) -> str:
         if isinstance(activities_result, dict):
             activities = activities_result.get("_embedded", {}).get("elements", [])
 
-        user_names = await resolve_user_names(client, activities or [], known_from=wp)
+        comments = [a for a in activities or [] if comment_text(a)]
+        user_names = await resolve_user_names(client, comments, known_from=wp)
 
         return format_work_package_detail(
-            wp, form, relations, activities, user_names, relations_note
+            wp,
+            form,
+            relations,
+            activities,
+            user_names,
+            relations_note,
+            all_comments,
         )
 
     except Exception as e:
