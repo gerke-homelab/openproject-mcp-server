@@ -24,6 +24,7 @@ import truststore
 
 from src.utils.concurrency import wait_before_repeat
 from src.utils.id_filters import ID_LIST_SHAPE
+from src.utils.list_fields import read_list_page
 from src.utils.sessions import session_of
 
 # Configure logging
@@ -96,9 +97,10 @@ class ValueNotStoredError(ValueError):
 class OpenProjectAPIError(Exception):
     """OpenProject refused the request (4xx, not 429), so a write changed nothing."""
 
-    def __init__(self, message: str, response_text: str):
+    def __init__(self, message: str, response_text: str, status: int | None = None):
         super().__init__(message)
         self.response_text = response_text
+        self.status = status
 
     @property
     def is_invalid_query(self) -> bool:
@@ -729,7 +731,7 @@ class OpenProjectClient:
                             f"OPENPROJECT_URL."
                         )
                 if is_refused and status != 429 and (is_write or body is not None):
-                    raise OpenProjectAPIError(failure, body or "")
+                    raise OpenProjectAPIError(failure, body or "", status)
                 if is_write and not delivery.reached_server:
                     failure += "\n\nThe request was not sent. Nothing was written."
 
@@ -851,6 +853,7 @@ class OpenProjectClient:
         page_size: int | None = None,
         sort_by: str | None = None,
         at_time: str | None = None,
+        fields: tuple[str, ...] | None = None,
     ) -> dict:
         """
         Read a range of rows of a paged collection, or all without ``page_size``.
@@ -869,6 +872,7 @@ class OpenProjectClient:
             page_size: Number of rows to read; without it all rows are read
             sort_by: Optional JSON-encoded sort criteria
             at_time: Optional past time whose state is read (work packages only)
+            fields: Element fields to read; without it the full elements are read
 
         Returns:
             Dict: One collection response that holds the elements read
@@ -878,6 +882,9 @@ class OpenProjectClient:
             query += f"sortBy={quote(sort_by)}&"
         if at_time:
             query += f"timestamps={quote(at_time)}&"
+        if fields:
+            selected = ",".join(f"elements/{field}" for field in fields)
+            query += f"select=total,count,pageSize,offset,{selected}&"
         first_row = max(0, offset or 0)
         end_row = first_row + (page_size or _COLLECTION_LIMIT)
         size = page_size or _PAGE_SIZE
@@ -947,7 +954,27 @@ class OpenProjectClient:
                 f"Parameters that end in _ids take {ID_LIST_SHAPE}. "
                 "Dates take YYYY-MM-DD.",
                 e.response_text,
+                e.status,
             ) from e
+
+    async def get_selected(
+        self,
+        endpoint: str,
+        fields: tuple[str, ...],
+        filters: str | None,
+        offset: int | None = None,
+        page_size: int | None = None,
+    ) -> dict:
+        """Read only ``fields`` of each row, or full rows if the server refuses that."""
+        try:
+            return await self._get_collection(
+                endpoint, filters, offset, page_size, fields=fields
+            )
+        except OpenProjectAPIError as e:
+            if e.status not in (400, 403):
+                raise
+            logger.info("Reading full rows, the limited query was refused: %s", e)
+            return await self._get_collection(endpoint, filters, offset, page_size)
 
     async def get_work_packages(
         self,
@@ -956,6 +983,8 @@ class OpenProjectClient:
         offset: int | None = None,
         page_size: int | None = None,
         at_time: str | None = None,
+        list_fields_only: bool = False,
+        newest_first: bool = False,
     ) -> dict:
         """
         Retrieve work packages.
@@ -968,6 +997,8 @@ class OpenProjectClient:
             at_time: Optional ISO timestamp in whole seconds (OpenProject drops
                 fractions); filters and values are then those of that time. Without
                 an Enterprise token, OpenProject refuses a time before yesterday.
+            list_fields_only: The caller needs only the fields that a list prints
+            newest_first: Order the rows of the page by creation time
 
         Returns:
             Dict: API response containing work packages
@@ -977,9 +1008,19 @@ class OpenProjectClient:
         else:
             endpoint = "/work_packages"
 
-        return await self._get_collection(
-            endpoint, filters, offset, page_size, at_time=at_time
-        )
+        result = None
+        if list_fields_only and page_size and at_time is None:
+            result = await read_list_page(
+                self, endpoint, filters, offset, page_size, newest_first
+            )
+        if result is None:
+            result = await self._get_collection(
+                endpoint, filters, offset, page_size, at_time=at_time
+            )
+        rows = result["_embedded"]["elements"]
+        if newest_first and rows and "createdAt" in rows[0]:
+            rows.sort(key=lambda wp: wp["createdAt"], reverse=True)
+        return result
 
     async def create_work_package(self, data: dict) -> dict:
         """
@@ -1251,13 +1292,15 @@ class OpenProjectClient:
             )
             if not target.get("isClosed"):
                 return refusal
-            result = await self.get_work_packages(
-                filters=json.dumps(
+            result = await self.get_selected(
+                "/work_packages",
+                ("id", "subject"),
+                json.dumps(
                     [
                         {"blocks": {"operator": "=", "values": [str(work_package_id)]}},
                         {"status": {"operator": "o", "values": []}},
                     ]
-                )
+                ),
             )
         except Exception as e:
             logger.warning(
@@ -1904,6 +1947,7 @@ class OpenProjectClient:
         include_descendants: bool = False,
         offset: int | None = None,
         page_size: int | None = None,
+        list_fields_only: bool = False,
     ) -> dict:
         """
         List all child work packages of a parent.
@@ -1913,6 +1957,7 @@ class OpenProjectClient:
             include_descendants: If True, includes grandchildren and below
             offset: Optional starting index for pagination
             page_size: Optional number of results per page
+            list_fields_only: The caller needs only the fields that a list prints
 
         Returns:
             Dict: API response containing child work packages
@@ -1928,7 +1973,12 @@ class OpenProjectClient:
                 [{"parent": {"operator": "=", "values": [str(parent_id)]}}]
             )
 
-        return await self._get_collection("/work_packages", filters, offset, page_size)
+        return await self.get_work_packages(
+            filters=filters,
+            offset=offset,
+            page_size=page_size,
+            list_fields_only=list_fields_only,
+        )
 
     async def create_work_package_relation(self, data: dict) -> dict:
         """
