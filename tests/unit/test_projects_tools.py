@@ -13,7 +13,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from src.tools.projects import (
     CreateProjectInput,
     create_project,
-    delete_project,
     get_project,
     list_projects,
 )
@@ -90,16 +89,3 @@ async def test_create_project():
         assert "99" in result, f"Expected project ID in result, got: {result}"
         assert "✅" in result, f"Expected success emoji, got: {result}"
         print("✅ test_create_project passed")
-
-
-async def test_delete_project():
-    with patch("src.tools.projects.get_client") as mock_get_client:
-        mock_client = AsyncMock()
-        mock_client.delete_project = AsyncMock(return_value=True)
-        mock_get_client.return_value = mock_client
-        result = await delete_project(99)
-        assert "✅" in result, f"Expected success emoji, got: {result}"
-        assert "deleted" in result.lower(), (
-            f"Expected 'deleted' in result, got: {result}"
-        )
-        print("✅ test_delete_project passed")

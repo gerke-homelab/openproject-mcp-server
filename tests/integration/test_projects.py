@@ -1,16 +1,18 @@
 """Integration tests: projects."""
 
+import asyncio
 import re
 import uuid
 from unittest.mock import patch
 
 import pytest
 
-from src.client import OpenProjectClient
+from src.client import OpenProjectAPIError, OpenProjectClient
 from src.tools.projects import (
     CreateProjectInput,
     UpdateProjectInput,
     create_project,
+    delete_project,
     get_project,
     update_project,
 )
@@ -38,6 +40,20 @@ async def test_get_subprojects(client: OpenProjectClient, project_id: int) -> No
     assert isinstance(extract_elements(result), list)
 
 
+async def _delete_and_wait(client: OpenProjectClient, project_id: int) -> None:
+    """Delete a project, and fail if the background job leaves it behind."""
+    await client.delete_project(project_id)
+    for _ in range(40):
+        try:
+            await client.get_project(project_id)
+        except OpenProjectAPIError as e:
+            if e.status == 404:
+                return
+            raise
+        await asyncio.sleep(0.5)
+    pytest.fail(f"Project {project_id} still exists 20 s after the delete")
+
+
 async def test_create_update_delete_project(
     client: OpenProjectClient, project_id: int
 ) -> None:
@@ -57,7 +73,7 @@ async def test_create_update_delete_project(
         )
         assert updated.get("name") == "integration-test-project-updated"
     finally:
-        await client.delete_project(new_id)
+        await _delete_and_wait(client, new_id)
 
 
 async def test_project_fields_are_stored_and_cleared(
@@ -119,7 +135,7 @@ async def test_project_fields_are_stored_and_cleared(
             assert not stored["description"]["raw"]
             assert "**Status**: not set" in await get_project(new_id)
         finally:
-            await client.delete_project(new_id)
+            await _delete_and_wait(client, new_id)
 
 
 async def test_project_moves_between_parents(
@@ -149,4 +165,20 @@ async def test_project_moves_between_parents(
         assert stored["_links"]["parent"]["href"].endswith(f"/{new_parent}")
     finally:
         for created_id in reversed(created):
-            await client.delete_project(created_id)
+            await _delete_and_wait(client, created_id)
+
+
+async def test_the_delete_tool_reports_the_end_of_the_background_job(
+    client: OpenProjectClient, project_id: int
+) -> None:
+    name = f"mcp-test-{uuid.uuid4().hex[:8]}"
+    project = await client.create_project(
+        {"name": name, "identifier": name, "parent_id": project_id}
+    )
+    try:
+        with patch("src.tools.projects.get_client", return_value=client):
+            text = await delete_project(project["id"])
+        assert f"Project #{project['id']} is deleted." in text
+    except BaseException:
+        await _delete_and_wait(client, project["id"])
+        raise

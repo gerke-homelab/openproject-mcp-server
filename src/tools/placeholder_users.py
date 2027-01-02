@@ -7,6 +7,7 @@ but cannot authenticate. They have no email or login — only a name.
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
+from src.utils.background_delete import report_background_delete
 from src.utils.formatting import (
     format_error,
     format_failure,
@@ -160,18 +161,23 @@ async def update_placeholder_user(placeholder_id: int, name: str) -> str:
     }
 )
 async def delete_placeholder_user(placeholder_id: int) -> str:
-    """Delete a placeholder user permanently (admin only).
+    """Delete a placeholder user permanently (admin only), in the background.
 
     Args:
         placeholder_id: The placeholder user ID to delete
 
     Returns:
-        Success or error message
+        If the placeholder user is deleted, or how to check it later
     """
     try:
         client = get_client()
         await client.delete_placeholder_user(placeholder_id)
-        return format_success(f"Placeholder user #{placeholder_id} deleted.")
+        return await report_background_delete(
+            f"Placeholder user #{placeholder_id}",
+            lambda: client.get_placeholder_user(placeholder_id),
+            check=f"get_placeholder_user(placeholder_id={placeholder_id})",
+            repeat=f"delete_placeholder_user(placeholder_id={placeholder_id})",
+        )
 
     except Exception as e:
         if str(e).startswith("API Error 403"):

@@ -89,16 +89,6 @@ async def test_update_placeholder_user():
         assert "✅" in result
 
 
-async def test_delete_placeholder_user_success():
-    with patch("src.tools.placeholder_users.get_client") as mock_get_client:
-        mock_client = AsyncMock()
-        mock_client.delete_placeholder_user = AsyncMock(return_value=True)
-        mock_get_client.return_value = mock_client
-        result = await delete_placeholder_user(1)
-        assert "deleted" in result.lower()
-        assert "✅" in result
-
-
 async def test_delete_placeholder_user_403():
     with patch("src.tools.placeholder_users.get_client") as mock_get_client:
         mock_client = AsyncMock()

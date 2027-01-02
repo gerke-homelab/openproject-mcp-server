@@ -8,6 +8,7 @@ from pydantic import Field
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ClearableInput, ToolInput
+from src.utils.background_delete import report_background_delete
 from src.utils.concurrency import started
 from src.utils.formatting import (
     format_error,
@@ -442,23 +443,23 @@ async def update_project(input: UpdateProjectInput) -> str:
 
 @tracked_tool(tags={"write", "projects", "projects-write", "admin", "delete_project"})
 async def delete_project(project_id: int) -> str:
-    """Delete a project.
+    """Delete a project. OpenProject does this in the background.
 
     Args:
         project_id: ID of the project to delete
 
     Returns:
-        Success or error message
+        If the project is deleted, or how to check it later
     """
     try:
         client = get_client()
-
-        success = await client.delete_project(project_id)
-
-        if success:
-            return format_success(f"Project #{project_id} deleted successfully")
-        else:
-            return format_error(f"Failed to delete project #{project_id}")
+        await client.delete_project(project_id)
+        return await report_background_delete(
+            f"Project #{project_id}",
+            lambda: client.get_project(project_id),
+            check=f"get_project(project_id={project_id})",
+            repeat=f"delete_project(project_id={project_id})",
+        )
 
     except Exception as e:
         return format_failure("delete project", e)
