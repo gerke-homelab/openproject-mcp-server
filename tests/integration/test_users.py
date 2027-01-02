@@ -1,8 +1,11 @@
 """Integration tests: users and roles."""
 
+import asyncio
+import uuid
+
 import pytest
 
-from src.client import OpenProjectClient
+from src.client import OpenProjectAPIError, OpenProjectClient
 from tests.integration.conftest import extract_elements
 
 pytestmark = pytest.mark.integration
@@ -65,40 +68,44 @@ async def test_list_principals_project_scoped(
     assert isinstance(extract_elements(result), list)
 
 
-async def test_create_and_update_user(
-    client: OpenProjectClient,
-    api_paths: set,
-) -> None:
-    import time
+async def _delete_user(client: OpenProjectClient, user_id: int) -> None:
+    """Delete a user, which OpenProject does in a background job."""
+    await client._request("DELETE", f"/users/{user_id}")
+    for _ in range(20):
+        try:
+            await client.get_user(user_id)
+        except OpenProjectAPIError as e:
+            if e.status == 404:
+                return
+            raise
+        await asyncio.sleep(0.5)
+    pytest.fail(f"User {user_id} still exists 10 s after the delete")
 
-    login = f"mcp-test-user-{int(time.time())}"
+
+@pytest.mark.instance_writes("Creates a user and deletes it")
+async def test_create_and_update_user(client: OpenProjectClient) -> None:
+    login = f"mcp-test-user-{uuid.uuid4().hex[:8]}"
     created = await client.create_user(
         {
             "login": login,
             "first_name": "Delete Me",
             "last_name": "MCP Integration Test",
             "email": f"{login}@example.invalid",
-            "password": "Temporary1!Pass",  # some instances require this field
+            "password": f"Aa1!{uuid.uuid4().hex}",
         }
     )
-    uid = created.get("id")
-    assert uid, f"No id in created user: {created}"
-    assert created.get("status") == "active"
-    assert "Delete Me" in created.get("name", "")
-
+    uid = created["id"]
     try:
+        assert created.get("status") == "active"
+        assert "Delete Me" in created.get("name", "")
+
         updated = await client.update_user(uid, {"first_name": "Updated"})
         assert updated.get("id") == uid
 
-        # Lock the user (closest thing to delete via API)
         locked = await client.update_user(uid, {"status": "locked"})
         assert locked.get("status") == "locked"
     finally:
-        # Best-effort cleanup: lock ensures the account can't be used
-        try:
-            await client.update_user(uid, {"status": "locked"})
-        except Exception:
-            pass
+        await _delete_user(client, uid)
 
 
 async def test_list_user_projects_tool_names_each_project(

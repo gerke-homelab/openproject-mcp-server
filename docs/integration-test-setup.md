@@ -147,7 +147,24 @@ uv run pytest tests/integration --markers
 The suite discovers the test project by slug (`OPENPROJECT_PROJECT` env var,
 default `mcp-test`) — no hardcoded IDs. Fresh work packages are created and
 torn down per test; the only persistent fixtures are the seed WP and the
-test project itself.
+test project itself. If that project does not exist, no test runs.
+
+### Tests that change data outside the test project
+
+Some tests change data that belongs to the whole instance or to the account of
+the API key: they mark all its notifications as read, or create a user or a
+placeholder user and delete it again. These tests are skipped. To run them, use
+an instance and an account where this does no harm:
+
+```bash
+OPENPROJECT_TEST_INSTANCE_WRITES=1 uv run pytest tests/integration -m integration -v
+```
+
+The user test needs an admin key, and the setting that lets admins delete user
+accounts. It fails if its user still exists after the delete.
+
+A new test of this kind needs the marker `instance_writes` with a text that says
+what it changes. `tests/unit/test_live_suite_guard.py` enforces this.
 
 ---
 
@@ -161,4 +178,5 @@ test project itself.
 | `SKIPPED — GET /cost_types not in API spec` | Plugin-only endpoint | Permanent skip on standard installs |
 | Attachment upload 500 | Storage path not writable | Follow click-ops step 8 |
 | `401 Unauthorized` | Wrong or expired API token | Re-generate and set `OPENPROJECT_API_KEY` |
+| `SKIPPED — ... Set OPENPROJECT_TEST_INSTANCE_WRITES=1` | The test changes data outside the test project | See "Tests that change data outside the test project" |
 | `Project 'mcp-test' not found` | Setup script not run | Run `scripts/setup_test_project.py` first |
