@@ -216,7 +216,7 @@ async def test_time_limit_that_cuts_a_relation_names_what_is_stored_and_what_is_
 
 
 async def test_relation_without_time_for_an_answer_is_not_sent(monkeypatch):
-    monkeypatch.setattr(OpenProjectClient, "MIN_WRITE_TIME", 2.0)
+    monkeypatch.setattr(OpenProjectClient, "MIN_WRITE_TIME", 1.0)
     server = Server(seconds=3.0, create=1.2)
     text = await server.run(create_work_package, _create(relations=RELATIONS))
     assert server.steps == ["read", "form", "create"]
@@ -237,7 +237,7 @@ async def test_time_limit_that_cuts_the_comment_says_that_its_result_is_unknown(
 
 
 async def test_comment_without_time_for_an_answer_is_not_sent(monkeypatch):
-    monkeypatch.setattr(OpenProjectClient, "MIN_WRITE_TIME", 2.0)
+    monkeypatch.setattr(OpenProjectClient, "MIN_WRITE_TIME", 1.0)
     server = Server(seconds=3.0, update=1.2)
     text = await server.run(update_work_package, _update_with_comment())
     assert "activities" not in server.steps
