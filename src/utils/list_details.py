@@ -7,7 +7,12 @@ from typing import Any
 
 from src.time_limit import current_time_limit
 from src.utils.concurrency import without_repeats
-from src.utils.formatting import comment_text, comments_by_age, has_decision_label
+from src.utils.formatting import (
+    comment_text,
+    comments_by_age,
+    has_decision_label,
+    with_advice,
+)
 from src.utils.hal import link_target
 from src.utils.id_filters import id_filter
 
@@ -17,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 _COMMENT_LIMIT = 2000
 _PARALLEL_REQUESTS = 5
+_QUERY_FAILED = "the query failed"
 
 
 async def read_row_details(client: Any, rows: list[dict[str, Any]]) -> dict[int, str]:
@@ -36,7 +42,9 @@ async def read_row_details(client: Any, rows: list[dict[str, Any]]) -> dict[int,
                 return await _open_blockers(client, [row["id"] for row in rows])
         except Exception as e:
             logger.warning("Could not read the blockers of a list: %r", e)
-            return limit_reached if limit.remaining() <= 0 else "the query failed"
+            if limit.remaining() <= 0:
+                return limit_reached
+            return with_advice(_QUERY_FAILED, e)
 
     async def read_comments(work_package_id: int) -> str:
         try:
@@ -50,8 +58,10 @@ async def read_row_details(client: Any, rows: list[dict[str, Any]]) -> dict[int,
                 return (
                     f"  Comments: unknown, {limit_reached}; try a smaller page_size\n"
                 )
+            failure = with_advice(_QUERY_FAILED, e)
+            separator = "; " if failure == _QUERY_FAILED else " Then "
             return (
-                "  Comments: unknown, the query failed; "
+                f"  Comments: unknown, {failure}{separator}"
                 f"try get_work_package(work_package_id={work_package_id})\n"
             )
 

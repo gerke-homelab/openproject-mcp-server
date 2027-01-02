@@ -53,14 +53,14 @@ def without_repeats() -> Iterator[None]:
         _repeats_allowed.reset(token)
 
 
-async def wait_before_repeat(delay: float) -> None:
+async def wait_before_repeat(delay: float, failure: Exception) -> None:
     """Wait ``delay`` seconds, and in a ``started`` request until it is needed.
 
     Raises:
-        RuntimeError: If the request started in a ``without_repeats`` block.
+        Exception: ``failure``, if the request started in a ``without_repeats`` block.
     """
     if not _repeats_allowed.get():
-        raise RuntimeError("The request failed and is not repeated")
+        raise failure
     await asyncio.sleep(delay)
     needed = _result_needed.get()
     if needed is not None:

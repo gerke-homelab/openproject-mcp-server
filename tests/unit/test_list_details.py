@@ -6,6 +6,7 @@ from typing import Any
 from urllib.parse import parse_qs
 
 import pytest
+from aiohttp import web
 
 from src import server
 from src.client import OpenProjectAPIError, OpenProjectClient
@@ -208,6 +209,47 @@ async def test_failed_comments_of_one_row_leave_the_others(api):
         "try get_work_package(work_package_id=1)\n" in first
     )
     assert "  > fine\n" in second
+
+
+@pytest.mark.parametrize(
+    ("busy", "wait"),
+    [("/relations", "99"), ("/activities", "99"), ("/activities", "3")],
+)
+async def test_busy_server_says_how_long_to_wait(monkeypatch, busy, wait):
+    fake = FakeOpenProject()
+    fake.rows = [_row(1)]
+    refused: list[str] = []
+
+    async def answer(request: web.Request) -> web.Response:
+        if busy in request.path:
+            refused.append(request.path)
+            return web.json_response({}, status=429, headers={"Retry-After": wait})
+        endpoint = request.path_qs.removeprefix("/api/v3")
+        return web.json_response(await fake._request("GET", endpoint))
+
+    app = web.Application()
+    app.router.add_get("/{path:.*}", answer)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    try:
+        await web.TCPSite(runner, "127.0.0.1", 0).start()
+        url = f"http://127.0.0.1:{runner.addresses[0][1]}"
+        monkeypatch.setattr(server, "_client", OpenProjectClient(url, "secret-key"))
+        (row,) = _rows(await list_work_packages(details=True))
+    finally:
+        await runner.cleanup()
+
+    advice = (
+        f"the query failed. The server asks to wait {wait} s before the next request."
+    )
+    assert len(refused) == 1
+    if busy == "/relations":
+        assert f"  Open blockers: unknown, {advice}\n" in row
+    else:
+        assert (
+            f"  Comments: unknown, {advice} "
+            "Then try get_work_package(work_package_id=1)\n" in row
+        )
 
 
 async def test_at_most_five_requests_run_at_the_same_time(api):
