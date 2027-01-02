@@ -25,7 +25,7 @@ async def list_budgets(project_id: int) -> str:
     """
     try:
         client = get_client()
-        result = await client._request("GET", f"/projects/{project_id}/budgets")
+        result = await client.get_project_budgets(project_id)
         budgets = result.get("_embedded", {}).get("elements", [])
 
         if not budgets:
@@ -54,7 +54,7 @@ async def get_budget(budget_id: int) -> str:
     """
     try:
         client = get_client()
-        b = await client._request("GET", f"/budgets/{budget_id}")
+        b = await client.get_budget(budget_id)
 
         text = f"✅ **Budget #{b.get('id', budget_id)}:**\n\n"
         text += f"**Subject**: {b.get('subject', 'N/A')}\n"

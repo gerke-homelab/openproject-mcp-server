@@ -59,10 +59,10 @@ The server is a [FastMCP](https://github.com/jlowin/fastmcp) application. The in
 1. `FastMCP` instance (`mcp`) is created
 2. Tag-based filtering is applied via `mcp.enable()` / `mcp.disable()` (driven by `OPENPROJECT_MCP_INCLUDE_TAGS` / `OPENPROJECT_MCP_EXCLUDE_TAGS` env vars)
 3. `OpenProjectClient` is instantiated and stored as module-level `_client`
-4. All tool modules are imported — the `@mcp.tool` decorators register tools with `mcp` as a side effect of import
+4. All tool modules are imported — the `@tracked_tool` decorators register tools with `mcp` as a side effect of import
 5. `mcp.list_tools()` is called once to log the tool count
 
-**Adding a tool:** Create or edit a file in `src/tools/`, decorate the function with `@mcp.tool(tags={...})`, and add the module to the import block in `src/server.py`. Every tool must carry exactly one access tag (`read` or `write`) plus at least one category tag. `test_tags.py` enforces this.
+**Adding a tool:** Create or edit a file in `src/tools/`, decorate the function with `@tracked_tool(tags={...})`, and add the module to the import block in `src/server.py`. Every tool must carry exactly one access tag (`read` or `write`) plus at least one category tag. `test_tags.py` enforces this.
 
 **Tool pattern:** Each tool imports `mcp` and `get_client` from `src.server`. It calls `get_client()` at runtime (not import time) to get the `OpenProjectClient` instance. Tools use Pydantic models for complex inputs and return formatted strings.
 

@@ -400,7 +400,7 @@ async def test_get_work_package_full():
     with patch("src.tools.work_packages.get_client") as mock_get_client:
         mock_client = AsyncMock()
         mock_client.get_work_package = AsyncMock(return_value=_wp_payload())
-        mock_client._request = AsyncMock(return_value=_schema_payload())
+        mock_client.get = AsyncMock(return_value=_schema_payload())
         mock_client.get_work_package_activities = AsyncMock(
             return_value=_activities_payload()
         )
@@ -421,7 +421,7 @@ async def test_get_work_package_names_comment_authors():
     with patch("src.tools.work_packages.get_client") as mock_get_client:
         mock_client = AsyncMock()
         mock_client.get_work_package = AsyncMock(return_value=_wp_payload())
-        mock_client._request = AsyncMock(return_value=_schema_payload())
+        mock_client.get = AsyncMock(return_value=_schema_payload())
         mock_client.get_work_package_activities = AsyncMock(
             return_value=_activities_payload()
         )
@@ -442,7 +442,7 @@ async def test_get_work_package_says_when_relations_are_incomplete():
     with patch("src.tools.work_packages.get_client") as mock_get_client:
         mock_client = AsyncMock()
         mock_client.get_work_package = AsyncMock(return_value=_wp_payload(total=9))
-        mock_client._request = AsyncMock(return_value=_schema_payload())
+        mock_client.get = AsyncMock(return_value=_schema_payload())
         mock_client.get_work_package_activities = AsyncMock(return_value=collection())
         mock_get_client.return_value = mock_client
 
@@ -500,7 +500,7 @@ async def test_get_work_package_schema_fails():
     with patch("src.tools.work_packages.get_client") as mock_get_client:
         mock_client = AsyncMock()
         mock_client.get_work_package = AsyncMock(return_value=_wp_payload())
-        mock_client._request = AsyncMock(side_effect=Exception("schema fetch failed"))
+        mock_client.get = AsyncMock(side_effect=Exception("schema fetch failed"))
         mock_client.get_work_package_activities = AsyncMock(
             return_value=_activities_payload()
         )
@@ -519,7 +519,7 @@ async def test_get_work_package_without_relations_in_the_answer():
         wp = _wp_payload()
         del wp["_embedded"]["relations"]
         mock_client.get_work_package = AsyncMock(return_value=wp)
-        mock_client._request = AsyncMock(return_value=_schema_payload())
+        mock_client.get = AsyncMock(return_value=_schema_payload())
         mock_client.get_work_package_activities = AsyncMock(
             return_value=_activities_payload()
         )
@@ -535,7 +535,7 @@ async def test_get_work_package_activities_fail():
     with patch("src.tools.work_packages.get_client") as mock_get_client:
         mock_client = AsyncMock()
         mock_client.get_work_package = AsyncMock(return_value=_wp_payload())
-        mock_client._request = AsyncMock(return_value=_schema_payload())
+        mock_client.get = AsyncMock(return_value=_schema_payload())
         mock_client.get_work_package_activities = AsyncMock(
             side_effect=Exception("activities failed")
         )

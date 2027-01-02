@@ -96,7 +96,7 @@ class NewRelation(ToolInput):
 
 @dataclass
 class AddedRelations:
-    """The result of ``add_relations``.
+    """The result of ``_add_relations``.
 
     ``work_package`` is the new work package after the last relation that was
     created; a relation can move its dates.
@@ -117,7 +117,7 @@ def _date_range(work_package: dict[str, Any]) -> str:
     return f"{start or 'no start'} to {due or 'no end'}"
 
 
-async def add_relations(
+async def _add_relations(
     client: OpenProjectClient, created: dict[str, Any], relations: list[NewRelation]
 ) -> AddedRelations:
     """Create the relations of a work package that was created a moment ago.

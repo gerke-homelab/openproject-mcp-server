@@ -36,7 +36,7 @@ def _changes(activity_id: int, count: int, comment: str = "") -> dict[str, Any]:
 def _client(*activities: dict[str, Any]) -> AsyncMock:
     client = AsyncMock()
     client.get_work_package.return_value = work_package(929, "Subject")
-    client._request.return_value = {"_embedded": {"schema": {}}}
+    client.get.return_value = {"_embedded": {"schema": {}}}
     client.list_work_package_relations.return_value = collection()
     client.get_work_package_activities.return_value = collection(*activities)
     client.get_activity.return_value = activities[0] if activities else None
