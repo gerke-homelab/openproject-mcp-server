@@ -15,6 +15,7 @@ __all__ = [
     "change_texts",
     "comment_text",
     "comments_by_age",
+    "due_date_of",
     "duration_hours",
     "format_error",
     "format_failure",
@@ -262,6 +263,11 @@ def format_project_list(projects: list[dict]) -> str:
     return text
 
 
+def due_date_of(work_package: dict[str, Any]) -> str | None:
+    """Return the due date, which is ``date`` in a milestone."""
+    return work_package.get("dueDate") or work_package.get("date")
+
+
 def format_work_package_list(
     work_packages: list[dict],
     show_days_overdue: bool = False,
@@ -362,9 +368,7 @@ def format_work_package_list(
         # Date fields with enhanced display for overdue/due soon
         if wp.get("startDate"):
             text += f"  Start: {wp['startDate']}\n"
-        if wp.get("dueDate"):
-            due_date = wp["dueDate"]
-
+        if due_date := due_date_of(wp):
             # Show days overdue if requested
             if show_days_overdue and "_days_overdue" in wp:
                 days = wp["_days_overdue"]
@@ -479,7 +483,7 @@ def format_work_package_detail(
 
     # --- Dates / progress ---
     start_date = wp.get("startDate", "—") or "—"
-    due_date = wp.get("dueDate", "—") or "—"
+    due_date = due_date_of(wp) or "—"
     pct_done = wp.get("percentageDone", 0)
 
     # Header

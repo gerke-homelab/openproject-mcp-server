@@ -26,6 +26,7 @@ from src.utils.dates import IsoDate
 from src.utils.formatting import (
     change_texts,
     comment_text,
+    due_date_of,
     format_error,
     format_failure,
     format_incomplete,
@@ -1306,6 +1307,11 @@ async def get_work_package(work_package_id: int, all_comments: bool = False) -> 
 # ============================================================================
 
 
+_DUE_FIRST = json.dumps([["dueDate", "asc"], ["id", "asc"]])
+_NEWEST_FIRST = json.dumps([["createdAt", "desc"], ["id", "asc"]])
+_MOST_DONE_FIRST = json.dumps([["percentageDone", "desc"], ["id", "asc"]])
+
+
 def _due_before_today(current_day: date) -> dict[str, Any]:
     yesterday = current_day - timedelta(days=1)
     return {"dueDate": {"operator": "<>d", "values": ["", yesterday.isoformat()]}}
@@ -1383,6 +1389,7 @@ async def list_overdue_work_packages(
             filters=filters,
             page_size=page_size,
             list_fields_only=True,
+            sort_by=_DUE_FIRST,
         )
 
         work_packages = result.get("_embedded", {}).get("elements", [])
@@ -1393,7 +1400,7 @@ async def list_overdue_work_packages(
 
         # Calculate days overdue for each task
         for wp in work_packages:
-            due_date_str = wp.get("dueDate")
+            due_date_str = due_date_of(wp)
             if due_date_str:
                 try:
                     due_date = datetime.strptime(due_date_str, "%Y-%m-%d").date()
@@ -1403,9 +1410,6 @@ async def list_overdue_work_packages(
                     wp["_days_overdue"] = 0
             else:
                 wp["_days_overdue"] = 0
-
-        # Sort by most overdue first
-        work_packages.sort(key=lambda w: w.get("_days_overdue", 0), reverse=True)
 
         # Format response
         text = f"⚠️ **Overdue Work Packages**: {total} task(s) past due date\n\n"
@@ -1492,6 +1496,7 @@ async def list_work_packages_due_soon(
             filters=filters,
             page_size=page_size,
             list_fields_only=True,
+            sort_by=_DUE_FIRST,
         )
 
         work_packages = result.get("_embedded", {}).get("elements", [])
@@ -1502,7 +1507,7 @@ async def list_work_packages_due_soon(
 
         # Calculate days until due
         for wp in work_packages:
-            due_date_str = wp.get("dueDate")
+            due_date_str = due_date_of(wp)
             if due_date_str:
                 try:
                     due_date = datetime.strptime(due_date_str, "%Y-%m-%d").date()
@@ -1512,9 +1517,6 @@ async def list_work_packages_due_soon(
                     wp["_days_until"] = 999
             else:
                 wp["_days_until"] = 999
-
-        # Sort by soonest first
-        work_packages.sort(key=lambda w: w.get("_days_until", 999))
 
         # Format response
         text = f"⏰ **Work Packages Due Soon**: {total} task(s) due in next {days} day(s)\n\n"
@@ -1696,7 +1698,7 @@ async def list_work_packages_created_recently(
             filters=filters,
             page_size=page_size,
             list_fields_only=True,
-            newest_first=True,
+            sort_by=_NEWEST_FIRST,
         )
 
         work_packages = result.get("_embedded", {}).get("elements", [])
@@ -1882,7 +1884,10 @@ async def list_work_packages_nearly_complete(
             return format_error("page_size must be between 1 and 100")
 
         result = await client.get_work_packages(
-            project_id=project_id, filters=filters, page_size=page_size
+            project_id=project_id,
+            filters=filters,
+            page_size=page_size,
+            sort_by=_MOST_DONE_FIRST,
         )
 
         work_packages = result.get("_embedded", {}).get("elements", [])
@@ -1890,9 +1895,6 @@ async def list_work_packages_nearly_complete(
 
         if not work_packages:
             return f"✅ No work packages with ≥{min_percentage}% completion found!"
-
-        # Sort by percentage done (highest first)
-        work_packages.sort(key=lambda w: w.get("percentageDone", 0), reverse=True)
 
         # Format response
         text = f"📊 **Nearly Complete Work Packages**: {total} task(s) ≥{min_percentage}% done\n\n"

@@ -1124,17 +1124,20 @@ class OpenProjectClient:
         filters: str | None,
         offset: int | None = None,
         page_size: int | None = None,
+        sort_by: str | None = None,
     ) -> dict:
         """Read only ``fields`` of each row, or full rows if the server refuses that."""
         try:
             return await self._get_collection(
-                endpoint, filters, offset, page_size, fields=fields
+                endpoint, filters, offset, page_size, sort_by, fields=fields
             )
         except OpenProjectAPIError as e:
             if e.status not in (400, 403):
                 raise
             logger.info("Reading full rows, the limited query was refused: %s", e)
-            return await self._get_collection(endpoint, filters, offset, page_size)
+            return await self._get_collection(
+                endpoint, filters, offset, page_size, sort_by
+            )
 
     async def get_work_packages(
         self,
@@ -1144,7 +1147,7 @@ class OpenProjectClient:
         page_size: int | None = None,
         at_time: str | None = None,
         list_fields_only: bool = False,
-        newest_first: bool = False,
+        sort_by: str | None = None,
     ) -> dict:
         """
         Retrieve work packages.
@@ -1158,7 +1161,7 @@ class OpenProjectClient:
                 fractions); filters and values are then those of that time. Without
                 an Enterprise token, OpenProject refuses a time before yesterday.
             list_fields_only: The caller needs only the fields that a list prints
-            newest_first: Order the rows of the page by creation time
+            sort_by: Optional JSON-encoded order of the rows; without it by ID
 
         Returns:
             Dict: API response containing work packages
@@ -1171,15 +1174,12 @@ class OpenProjectClient:
         result = None
         if list_fields_only and page_size and at_time is None:
             result = await read_list_page(
-                self, endpoint, filters, offset, page_size, newest_first
+                self, endpoint, filters, offset, page_size, sort_by
             )
         if result is None:
             result = await self._get_collection(
-                endpoint, filters, offset, page_size, at_time=at_time
+                endpoint, filters, offset, page_size, sort_by, at_time=at_time
             )
-        rows = result["_embedded"]["elements"]
-        if newest_first and rows and "createdAt" in rows[0]:
-            rows.sort(key=lambda wp: wp["createdAt"], reverse=True)
         return result
 
     async def create_work_package(self, data: dict) -> dict:

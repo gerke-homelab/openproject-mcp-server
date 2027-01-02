@@ -26,6 +26,7 @@ from src.tools.work_packages import (
     search_work_packages,
 )
 from src.utils import list_fields
+from src.utils.formatting import format_work_package_detail
 from tests.unit.test_client_retry import _FakeResponse, _FakeSession
 
 PAGE = 20
@@ -66,6 +67,12 @@ def _work_package(number: int) -> dict[str, Any]:
             "priority": _priority_link(PRIORITIES[number % len(PRIORITIES)]),
         },
     }
+
+
+def _sort_key(field: str) -> Callable[[dict[str, Any]], Any]:
+    if field == "dueDate":
+        return lambda row: row.get("dueDate") or row["date"]
+    return lambda row: row[field]
 
 
 class FakeOpenProject:
@@ -142,7 +149,7 @@ class FakeOpenProject:
 
     def _work_packages(self, query: dict[str, list[str]]) -> dict:
         size = min(int(query["pageSize"][0]), self.max_page_size)
-        if "groupBy" in query or "sortBy" in query:
+        if "groupBy" in query:
             self.on_side_query(next(self.side_queries))
         rows = self.rows
         for condition in json.loads(query.get("filters", ["[]"])[0]):
@@ -156,7 +163,7 @@ class FakeOpenProject:
                 }
                 rows = [r for r in rows if r["_links"]["priority"]["href"] in hrefs]
         for field, direction in reversed(json.loads(query.get("sortBy", ["[]"])[0])):
-            rows = sorted(rows, key=lambda r: r[field], reverse=direction == "desc")
+            rows = sorted(rows, key=_sort_key(field), reverse=direction == "desc")
         if "groupBy" in query:
             rows = sorted(rows, key=self._rank)
         page = int(query["offset"][0])
@@ -510,12 +517,46 @@ async def test_a_server_that_ignores_select_needs_no_second_list(api, tool):
     assert api.full_lists == []
 
 
-async def test_recently_created_work_packages_are_listed_newest_first(api):
-    text = await list_work_packages_created_recently(page_size=PAGE)
+def _due(row: dict[str, Any]) -> str:
+    return row.get("dueDate") or row["date"]
+
+
+@pytest.mark.parametrize("limited_rows", [True, False])
+@pytest.mark.parametrize(
+    ("tool", "rank", "last_first"),
+    [
+        (list_overdue_work_packages, _due, False),
+        (list_work_packages_due_soon, _due, False),
+        (list_work_packages_created_recently, lambda row: row["createdAt"], True),
+        (list_work_packages_nearly_complete, lambda row: row["percentageDone"], True),
+    ],
+)
+async def test_the_first_page_holds_the_first_of_all_matches(
+    api, tool, rank, last_first, limited_rows
+):
+    if not limited_rows:
+        api.refuse("select=total,count", 400, "no select")
+    api.rows[-1]["createdAt"] = "2026-03-02T10:00:00.000Z"
+
+    text = await tool(page_size=PAGE)
 
     shown = [int(number) for number in re.findall(r"^### \S+ #(\d+):", text, re.M)]
-    created = {row["id"]: row["createdAt"] for row in api.rows[:PAGE]}
-    assert shown == sorted(created, key=lambda i: created[i], reverse=True)
+    in_order = sorted(api.rows, key=rank, reverse=last_first)
+    assert shown == [row["id"] for row in in_order[:PAGE]]
+
+
+@pytest.mark.parametrize("limited_rows", [True, False])
+async def test_a_milestone_is_due_on_its_date(api, limited_rows):
+    if not limited_rows:
+        api.refuse("select=total,count", 400, "no select")
+    api.rows = [api.rows[6]]
+    assert "dueDate" not in api.rows[0]
+
+    assert re.search(
+        r"Due: 2026-02-01 ⚠️ \*\*\d+ days overdue", await list_overdue_work_packages()
+    )
+    assert "  Due: 2026-02-01\n" in await list_work_packages()
+    assert "**Due**: 2026-02-01 " in format_work_package_detail(api.rows[0], {}, [], [])
 
 
 async def test_an_empty_list_has_no_second_list_request(api):
@@ -544,6 +585,7 @@ async def test_a_past_time_is_read_from_full_rows(api):
 async def test_nearly_complete_reads_the_percentage_from_full_rows(api):
     text = await list_work_packages_nearly_complete(page_size=PAGE)
 
-    assert f"#{PAGE}: {PAGE}%" in text
+    last = len(api.rows)
+    assert f"#{last}: {last}%" in text
     assert len(api.requests) == 1
     assert len(api.full_lists) == 1
