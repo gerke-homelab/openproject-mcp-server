@@ -6,6 +6,7 @@ import pytest
 from fake_api import REFUSAL, FakeApi
 
 from src.tools import memberships, projects, relations, time_entries, work_packages
+from src.utils import background_delete
 
 RESOURCES = {
     "projects__3": {"id": 3, "name": "Parent", "active": True, "lockVersion": 1},
@@ -96,12 +97,15 @@ WRITES = [
 
 
 @pytest.mark.parametrize(("module", "tool", "argument", "method"), WRITES)
-async def test_stored_write_reports_success(module, tool, argument, method):
+async def test_stored_write_reports_success(
+    monkeypatch, module, tool, argument, method
+):
+    monkeypatch.setattr(background_delete, "_WAITS", (0,))
     api = FakeApi(**RESOURCES)
 
     text = await _call(api, module, tool, argument)
 
-    assert "successfully" in text
+    assert text.startswith("✅")
     assert [write[0] for write in api.writes] == [method]
 
 
@@ -113,7 +117,7 @@ async def test_refused_write_reports_the_server_error(module, tool, argument, me
     text = await _call(api, module, tool, argument)
 
     assert REFUSAL in text
-    assert "successfully" not in text
+    assert "✅" not in text
 
 
 @pytest.mark.parametrize(
