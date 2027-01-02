@@ -2332,14 +2332,13 @@ class OpenProjectClient:
         return await self._request("GET", "/queries")
 
     async def get_query(self, query_id: int) -> dict:
-        """Get a saved query by ID."""
-        return await self._request("GET", f"/queries/{query_id}")
+        """Get a saved query by ID, without the work packages that it finds."""
+        return await self._request("GET", f"/queries/{query_id}?pageSize=0")
 
     async def get_default_query(self, project_id: int | None = None) -> dict:
-        """Get the default query (global or project-scoped)."""
-        if project_id is not None:
-            return await self._request("GET", f"/projects/{project_id}/queries/default")
-        return await self._request("GET", "/queries/default")
+        """Get the default query (global or project-scoped), without its results."""
+        scope = "" if project_id is None else f"/projects/{project_id}"
+        return await self._request("GET", f"{scope}/queries/default?pageSize=0")
 
     async def create_query(self, data: dict) -> dict:
         """Create a new saved query. `data` is the full HAL payload."""

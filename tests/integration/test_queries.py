@@ -19,7 +19,7 @@ async def test_list_queries(client: OpenProjectClient, project_id: int) -> None:
 
 async def test_get_default_query(client: OpenProjectClient, project_id: int) -> None:
     result = await client.get_default_query(project_id)
-    assert isinstance(result, dict), f"Expected dict, got {type(result)}"
+    assert result["_embedded"]["results"]["pageSize"] == 0
 
 
 async def test_query_lifecycle(client: OpenProjectClient, project_id: int) -> None:
@@ -34,6 +34,7 @@ async def test_query_lifecycle(client: OpenProjectClient, project_id: int) -> No
     try:
         fetched = await client.get_query(q_id)
         assert fetched["id"] == q_id
+        assert fetched["_embedded"]["results"]["pageSize"] == 0
 
         updated = await client.update_query(
             q_id, {"name": "integration-test-query-updated"}
