@@ -853,7 +853,7 @@ class OpenProjectClient:
                     f"{method} {safe_url}: {failure}{note}; "
                     f"retry {attempt}/{self._MAX_RETRIES - 1} in {delay:.1f}s"
                 )
-                await wait_before_repeat(delay)
+                await wait_before_repeat(delay, Exception(f"{failure}{note}"))
 
     async def _headers_in_time(
         self,

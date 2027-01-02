@@ -10,6 +10,7 @@ from src.utils.formatting import (
     format_work_package_list,
     validate_pagination,
 )
+from src.utils.list_details import read_row_details
 
 
 @tracked_tool(
@@ -91,7 +92,10 @@ async def remove_work_package_parent(work_package_id: int) -> str:
     }
 )
 async def list_work_package_children(
-    work_package_id: int, offset: int = 0, page_size: int = 20
+    work_package_id: int,
+    offset: int = 0,
+    page_size: int = 20,
+    details: bool = False,
 ) -> str:
     """List all children of a work package.
 
@@ -99,12 +103,15 @@ async def list_work_package_children(
         work_package_id: ID of the parent work package
         offset: Start row, a multiple of page_size
         page_size: Number of results per page (default: 20, max: 100)
+        details: Also show parent, version, % done, last update, open blockers and
+            the newest comment (page_size max 50). To brief on many children, use
+            this in place of one get_work_package for each.
 
     Returns:
         List of child work packages
     """
     try:
-        if err := validate_pagination(offset, page_size):
+        if err := validate_pagination(offset, page_size, details):
             return err
 
         client = get_client()
@@ -113,7 +120,7 @@ async def list_work_package_children(
             parent_id=work_package_id,
             offset=offset,
             page_size=page_size,
-            list_fields_only=True,
+            list_fields_only=not details,
         )
 
         children = result.get("_embedded", {}).get("elements", [])
@@ -123,7 +130,10 @@ async def list_work_package_children(
             return f"Work package #{work_package_id} has no children."
 
         text = f"✅ **Children of Work Package #{work_package_id}:**\n\n"
-        text += format_work_package_list(children)
+        text += format_work_package_list(
+            children,
+            details=await read_row_details(client, children) if details else None,
+        )
 
         text += format_page_footer(offset, page_size, len(children), total)
 
