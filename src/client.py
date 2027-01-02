@@ -119,6 +119,25 @@ class _Delivery:
         return self.sends > 1
 
 
+def _redirect_target(url: str, location: str) -> str:
+    """Return the absolute address of a redirect, or "" if it is not usable."""
+    try:
+        target = urljoin(url, location)
+        return target if urlsplit(target).netloc and location else ""
+    except ValueError:
+        return ""
+
+
+def _origin(url: str) -> str:
+    """Return the scheme, host and port of a URL, without credentials."""
+    if not url:
+        return ""
+    address = urlsplit(url)
+    default_port = {"http": ":80", "https": ":443"}.get(address.scheme, "")
+    host = address.netloc.rpartition("@")[2].lower().removesuffix(default_port)
+    return f"{address.scheme}://{host}"
+
+
 def _delivery_trace() -> aiohttp.TraceConfig:
     """Count each send in the request's ``_Delivery``."""
 
@@ -552,8 +571,10 @@ class OpenProjectClient:
         not happen: Puma, for example, answers 503 when a shutdown interrupts a
         running request.
 
-        Only a GET follows redirects. aiohttp changes a redirected POST into a
-        GET, whose answer looks like the success of the write.
+        aiohttp follows the redirects of a GET only, because it changes a redirected
+        POST into a GET, whose answer looks like the success of the write. This
+        method follows a 307 or 308 on the same origin: OpenProject answers so for
+        an endpoint that moved, before it does anything.
 
         Args:
             method: HTTP method
@@ -594,8 +615,19 @@ class OpenProjectClient:
                         delivery.status = response.status
                         headers = response.headers
                         if method != "GET" and 300 <= response.status < 400:
+                            target = _redirect_target(url, headers.get("Location", ""))
+                            if (
+                                response.status in (307, 308)
+                                and _origin(target) == _origin(url)
+                                and not delivery.is_resent
+                                and attempt < self._MAX_RETRIES - 1
+                            ):
+                                attempt += 1
+                                url = target
+                                safe_url = self._without_credentials(url)
+                                continue
                             raise self._redirected(
-                                method, url, response, delivery, is_write
+                                method, target, response.status, delivery, is_write
                             )
                         body = (await response.read()).decode(errors="replace")
                         logger.debug(f"Response status: {response.status}")
@@ -643,28 +675,24 @@ class OpenProjectClient:
     def _redirected(
         self,
         method: str,
-        url: str,
-        response: aiohttp.ClientResponse,
+        target: str,
+        status: int,
         delivery: _Delivery,
         is_write: bool,
     ) -> Exception:
-        """Build the error for a redirect of a request that is not a GET.
+        """Build the error for a redirect that a request other than GET cannot follow.
 
         A 302 or 303 can follow a completed write; the other redirects ask for the
         same request at another address.
         """
-        try:
-            address = urlsplit(urljoin(url, response.headers["Location"]))
-            host = address.netloc.rpartition("@")[2]
-        except (KeyError, ValueError):
-            host = ""
-        target = f"{address.scheme}://{host}" if host else "an unknown address"
-        failure = f"HTTP {response.status} redirect to {target}."
+        failure = (
+            f"HTTP {status} redirect to {_origin(target) or 'an unknown address'}."
+        )
         hint = (
             "Correct OPENPROJECT_URL: it must be the address that OpenProject answers "
             "on without a redirect."
         )
-        if is_write and (delivery.is_resent or response.status in (302, 303)):
+        if is_write and (delivery.is_resent or status in (302, 303)):
             return self._unconfirmed(method, None, f"{failure} {hint}")
         return Exception(f"{failure} Nothing was written. {hint}")
 
@@ -2472,7 +2500,7 @@ class OpenProjectClient:
 
     async def get_my_preferences(self) -> dict:
         """Get the authenticated user's notification and UI preferences."""
-        return await self._request("GET", "/my_preferences")
+        return await self._request("GET", "/users/me/preferences")
 
     async def update_my_preferences(self, data: dict) -> dict:
         """Update the authenticated user's preferences."""
@@ -2489,7 +2517,7 @@ class OpenProjectClient:
             payload["dailyReminders"] = data["daily_reminders"]
         if "immediate_reminders" in data:
             payload["immediateReminders"] = data["immediate_reminders"]
-        result = await self._request("PATCH", "/my_preferences", payload)
+        result = await self._request("PATCH", "/users/me/preferences", payload)
         _verify_stored(result, payload, "The preferences record", "updated")
         return result
 

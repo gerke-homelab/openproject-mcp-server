@@ -8,6 +8,7 @@ import json
 import logging
 import time
 from email.utils import formatdate
+from unittest.mock import AsyncMock
 
 import aiohttp
 import pytest
@@ -538,3 +539,59 @@ async def test_far_retry_after_date_gives_an_error_at_once():
 def test_past_retry_after_date_needs_no_wait():
     past = {"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"}
     assert OpenProjectClient._retry_delay(0, past) == 0
+
+
+def _moved(status, path="/api/v3/moved/1"):
+    return reply(status, headers=f"Location: {path}\r\n")
+
+
+@pytest.mark.parametrize("status", [307, 308])
+@pytest.mark.parametrize("method", [*WRITES, "UPLOAD"])
+async def test_write_moved_on_the_same_origin_is_done_at_the_new_address(
+    method, status
+):
+    async with FakeOpenProject([_moved(status)]) as server:
+        if method == "UPLOAD":
+            await _client(server.port).upload_attachment(
+                "work_packages", 1, b"data", "a.txt"
+            )
+        else:
+            await _call(server, method)
+    assert server.commits == 1
+    assert len(server.requests) == 2
+    assert server.requests[0] == server.requests[1]
+    assert " /api/v3/moved/1 " in server.heads[1]
+    assert "authorization:" in server.heads[1]
+
+
+async def test_moved_write_that_may_be_done_is_not_repeated():
+    async with FakeOpenProject([_moved(308), HANG_AFTER_COMMIT]) as server:
+        with pytest.raises(UnconfirmedWriteError, match="unknown"):
+            await _call(server, "POST")
+    assert server.requests == ["POST", "POST"]
+    assert server.commits == 1
+
+
+async def test_endless_redirect_of_a_write_is_an_error():
+    async with FakeOpenProject([_moved(308)] * 50) as server:
+        with pytest.raises(Exception, match="Nothing was written"):
+            await _call(server, "POST")
+    assert len(server.requests) <= OpenProjectClient._MAX_RETRIES
+
+
+async def test_write_with_a_301_on_the_same_origin_is_an_error():
+    async with FakeOpenProject([_moved(301)]) as server:
+        with pytest.raises(Exception, match="Nothing was written"):
+            await _call(server, "POST")
+    assert server.requests == ["POST"]
+
+
+async def test_preferences_are_written_at_the_address_that_does_not_redirect():
+    client = _client(1)
+    client._request = AsyncMock(return_value={"timeZone": "Etc/UTC"})
+    await client.update_my_preferences({"timeZone": "Etc/UTC"})
+    await client.get_my_preferences()
+    assert [call.args[:2] for call in client._request.call_args_list] == [
+        ("PATCH", "/users/me/preferences"),
+        ("GET", "/users/me/preferences"),
+    ]
