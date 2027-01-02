@@ -13,3 +13,4 @@ os.environ.setdefault("OPENPROJECT_API_KEY", "test-key")
 os.environ.pop("OPENPROJECT_MCP_INCLUDE_TAGS", None)
 os.environ.pop("OPENPROJECT_MCP_EXCLUDE_TAGS", None)
 os.environ.pop("OPENPROJECT_MCP_TOOL_TIMEOUT", None)
+os.environ["OPENPROJECT_MCP_ENABLE_WRITE"] = "true"

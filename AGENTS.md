@@ -57,7 +57,7 @@ The worktree will have its own `.venv` created by `uv sync` when `--project` poi
 The server is a [FastMCP](https://github.com/jlowin/fastmcp) application. The initialization sequence in `src/server.py` matters:
 
 1. `FastMCP` instance (`mcp`) is created
-2. Tag-based filtering is applied via `mcp.enable()` / `mcp.disable()` (driven by `OPENPROJECT_MCP_INCLUDE_TAGS` / `OPENPROJECT_MCP_EXCLUDE_TAGS` env vars)
+2. Tag-based filtering is applied via `mcp.enable()` / `mcp.disable()` (driven by `OPENPROJECT_MCP_INCLUDE_TAGS` / `OPENPROJECT_MCP_EXCLUDE_TAGS` env vars). Without `OPENPROJECT_MCP_ENABLE_WRITE=true`, every `write` tool is disabled, whatever the tags say
 3. `OpenProjectClient` is instantiated and stored as module-level `_client`
 4. All tool modules are imported — the `@tracked_tool` decorators register tools with `mcp` as a side effect of import
 5. `mcp.list_tools()` is called once to log the tool count
