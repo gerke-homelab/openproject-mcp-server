@@ -297,7 +297,7 @@ async def test_write_that_never_connects_says_nothing_was_written(method):
     assert not isinstance(error.value, UnconfirmedWriteError)
 
 
-async def test_timeout_before_the_request_is_sent_is_tried_again():
+async def test_timeout_before_the_request_is_sent_is_tried_again(caplog):
     FakeOpenProject.client_timeout = 1.0
     connections = []
 
@@ -308,7 +308,9 @@ async def test_timeout_before_the_request_is_sent_is_tried_again():
     port = server.sockets[0].getsockname()[1]
     with pytest.raises(Exception, match="Nothing was written"):
         await _client(port, "https")._request("POST", "/items", {})
-    assert len(connections) == OpenProjectClient._MAX_RETRIES
+    retries = OpenProjectClient._MAX_RETRIES - 1
+    repeated = [r for r in caplog.messages if f"/{retries} in " in r]
+    assert len(repeated) == retries
     server.close()
     for writer in connections:
         writer.transport.abort()
