@@ -17,7 +17,7 @@ async def test_get_queries_no_project(client):
     mock = {"_embedded": {"elements": []}}
     with patch.object(client, "_request", new=AsyncMock(return_value=mock)) as req:
         await client.get_queries()
-        req.assert_called_once_with("GET", "/queries")
+        req.assert_called_once_with("GET", "/queries?pageSize=1000&offset=1")
 
 
 @pytest.mark.asyncio

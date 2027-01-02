@@ -14,6 +14,7 @@ import aiohttp
 import pytest
 
 from src.client import (
+    OpenProjectAPIError,
     OpenProjectClient,
     UnconfirmedWriteError,
     without_credentials,
@@ -336,11 +337,11 @@ async def test_form_post_is_sent_again_because_it_writes_nothing():
 @pytest.mark.parametrize(
     ("method", "status"), [("PATCH", 409), ("DELETE", 404), ("POST", 422)]
 )
-async def test_first_refusal_of_a_write_is_a_plain_failure(method, status):
+async def test_first_refusal_of_a_write_is_an_api_error_with_the_answer(method, status):
     async with FakeOpenProject([reply(status)]) as server:
-        with pytest.raises(Exception, match=f"API Error {status}") as error:
+        with pytest.raises(OpenProjectAPIError, match=f"API Error {status}") as error:
             await _call(server, method)
-    assert not isinstance(error.value, UnconfirmedWriteError)
+    assert error.value.response_text == "fault"
     assert server.requests == [method]
 
 

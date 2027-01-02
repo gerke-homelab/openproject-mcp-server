@@ -183,6 +183,24 @@ async def fresh_wp(client: OpenProjectClient, project_id: int, wp_type_id: int) 
             pass  # best-effort; don't mask test failures
 
 
+@pytest.fixture
+def call_tool(
+    client: OpenProjectClient, monkeypatch: pytest.MonkeyPatch
+) -> Callable[..., Awaitable[str]]:
+    """Return a function that calls a tool through an in-process MCP client."""
+    from fastmcp import Client
+
+    from src import server
+
+    monkeypatch.setattr(server, "_client", client)
+
+    async def call(tool: str, **arguments: Any) -> str:
+        async with Client(server.mcp) as mcp_client:
+            return str((await mcp_client.call_tool(tool, arguments)).data)
+
+    return call
+
+
 # ---------------------------------------------------------------------------
 # Helpers available to all test modules
 # ---------------------------------------------------------------------------

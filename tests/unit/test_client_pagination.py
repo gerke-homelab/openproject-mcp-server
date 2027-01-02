@@ -46,10 +46,6 @@ def test_offset_to_page_never_below_one(offset):
     assert _offset_to_page(offset, 20) >= 1
 
 
-def test_offset_to_page_none_offset_stays_none():
-    assert _offset_to_page(None, 20) is None
-
-
 # --- validate_pagination (shared row-offset contract) --------------------------
 
 
@@ -75,12 +71,6 @@ def test_validate_pagination_rejects_negative_offset():
 def test_validate_pagination_rejects_bad_page_size(page_size):
     err = validate_pagination(0, page_size)
     assert err is not None and "page_size must be between 1 and 100" in err
-
-
-def test_offset_to_page_without_page_size_treats_offset_as_page():
-    # No page size to divide by: fall back to a valid 1-based page number.
-    assert _offset_to_page(0, None) == 1
-    assert _offset_to_page(3, None) == 3
 
 
 @pytest.mark.asyncio

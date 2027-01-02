@@ -5,6 +5,7 @@ from pydantic import Field
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
+from src.utils.dates import IsoDate
 from src.utils.formatting import format_error, format_failure, format_success
 from src.utils.hal import link_target
 
@@ -15,8 +16,8 @@ class UpdateVersionInput(ToolInput):
     version_id: int = Field(..., description="Version ID to update", gt=0)
     name: str | None = Field(None, description="New version name")
     description: str | None = Field(None, description="New description")
-    start_date: str | None = Field(None, description="Start date (YYYY-MM-DD)")
-    due_date: str | None = Field(None, description="Due date (YYYY-MM-DD)")
+    start_date: IsoDate | None = Field(None, description="Start date (YYYY-MM-DD)")
+    due_date: IsoDate | None = Field(None, description="Due date (YYYY-MM-DD)")
     status: str | None = Field(None, description="Status: open, locked, or closed")
 
 
@@ -26,8 +27,8 @@ class CreateVersionInput(ToolInput):
     project_id: int = Field(..., description="Project ID", gt=0)
     name: str = Field(..., description="Version name", min_length=1, max_length=255)
     description: str | None = Field(None, description="Version description")
-    start_date: str | None = Field(None, description="Start date (YYYY-MM-DD)")
-    due_date: str | None = Field(None, description="Due date (YYYY-MM-DD)")
+    start_date: IsoDate | None = Field(None, description="Start date (YYYY-MM-DD)")
+    due_date: IsoDate | None = Field(None, description="Due date (YYYY-MM-DD)")
     status: str | None = Field(None, description="Status (open, locked, closed)")
 
 

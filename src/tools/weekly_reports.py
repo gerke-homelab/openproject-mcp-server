@@ -8,6 +8,8 @@ from pydantic import Field
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
+from src.utils import dates
+from src.utils.dates import IsoDate
 from src.utils.formatting import format_error
 from src.utils.hal import link_target
 from src.utils.report_formatter import (
@@ -21,8 +23,8 @@ class GenerateWeeklyReportInput(ToolInput):
     """Input model for generating weekly reports."""
 
     project_id: int = Field(..., description="Project ID to generate report for", gt=0)
-    from_date: str = Field(..., description="Report start date (YYYY-MM-DD)")
-    to_date: str = Field(..., description="Report end date (YYYY-MM-DD)")
+    from_date: IsoDate = Field(..., description="Report start date (YYYY-MM-DD)")
+    to_date: IsoDate = Field(..., description="Report end date (YYYY-MM-DD)")
     sprint_goal: str | None = Field(None, description="Optional sprint goal text")
     team_name: str | None = Field(None, description="Optional team/squad name")
     format: str = Field("markdown", description="Output format: 'markdown' or 'json'")
@@ -32,8 +34,8 @@ class GetReportDataInput(ToolInput):
     """Input model for getting raw report data."""
 
     project_id: int = Field(..., description="Project ID", gt=0)
-    from_date: str = Field(..., description="Start date (YYYY-MM-DD)")
-    to_date: str = Field(..., description="End date (YYYY-MM-DD)")
+    from_date: IsoDate = Field(..., description="Start date (YYYY-MM-DD)")
+    to_date: IsoDate = Field(..., description="End date (YYYY-MM-DD)")
 
 
 async def _fetch_all_project_work_packages(client, project_id: int) -> list:
@@ -112,12 +114,8 @@ async def _generate_weekly_report_impl(input: GenerateWeeklyReportInput) -> str:
     try:
         client = get_client()
 
-        # Validate date format
-        try:
-            from_dt = datetime.strptime(input.from_date, "%Y-%m-%d")
-            to_dt = datetime.strptime(input.to_date, "%Y-%m-%d")
-        except ValueError:
-            return format_error("Invalid date format. Use YYYY-MM-DD")
+        from_dt = datetime.strptime(input.from_date, "%Y-%m-%d")
+        to_dt = datetime.strptime(input.to_date, "%Y-%m-%d")
 
         if from_dt > to_dt:
             return format_error("from_date must be before or equal to to_date")
@@ -374,12 +372,8 @@ async def get_report_data(input: GetReportDataInput) -> str:
     try:
         client = get_client()
 
-        # Validate date format
-        try:
-            from_dt = datetime.strptime(input.from_date, "%Y-%m-%d")
-            to_dt = datetime.strptime(input.to_date, "%Y-%m-%d")
-        except ValueError:
-            return format_error("Invalid date format. Use YYYY-MM-DD")
+        from_dt = datetime.strptime(input.from_date, "%Y-%m-%d")
+        to_dt = datetime.strptime(input.to_date, "%Y-%m-%d")
 
         if from_dt > to_dt:
             return format_error("from_date must be before or equal to to_date")
@@ -494,7 +488,7 @@ async def get_report_data(input: GetReportDataInput) -> str:
                 "project_id": input.project_id,
                 "from_date": input.from_date,
                 "to_date": input.to_date,
-                "generated_at": datetime.now().isoformat(),
+                "generated_at": dates.now().isoformat(),
                 "work_packages_count": len(work_packages),
                 "time_entries_count": len(time_entries),
                 "members_count": len(members),
@@ -540,10 +534,10 @@ async def generate_this_week_report(
     """
     try:
         # Calculate current week (Monday to Sunday)
-        today = datetime.now()
+        current_day = dates.today()
 
         # Get Monday of current week
-        monday = today - timedelta(days=today.weekday())
+        monday = current_day - timedelta(days=current_day.weekday())
         from_date = monday.strftime("%Y-%m-%d")
 
         # Get Sunday of current week
@@ -597,10 +591,10 @@ async def generate_last_week_report(
     """
     try:
         # Calculate last week (Monday to Sunday)
-        today = datetime.now()
+        current_day = dates.today()
 
         # Get Monday of last week
-        last_monday = today - timedelta(days=today.weekday() + 7)
+        last_monday = current_day - timedelta(days=current_day.weekday() + 7)
         from_date = last_monday.strftime("%Y-%m-%d")
 
         # Get Sunday of last week

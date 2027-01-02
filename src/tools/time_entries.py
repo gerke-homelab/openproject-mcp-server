@@ -7,6 +7,7 @@ from pydantic import Field
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
+from src.utils.dates import IsoDate
 from src.utils.formatting import (
     duration_hours,
     format_error,
@@ -22,8 +23,8 @@ class CreateTimeEntryInput(ToolInput):
     """Input model for creating time entries."""
 
     work_package_id: int = Field(..., description="Work package ID", gt=0)
-    hours: float = Field(..., description="Hours spent", gt=0)
-    spent_on: str = Field(..., description="Date spent (YYYY-MM-DD)")
+    hours: float = Field(..., description="Hours spent, decimal (e.g. 1.5)", gt=0)
+    spent_on: IsoDate = Field(..., description="Date spent (YYYY-MM-DD)")
     activity_id: int = Field(
         ...,
         description="Activity ID (1=Management, 2=Specification, 3=Development, 4=Testing)",
@@ -36,8 +37,10 @@ class UpdateTimeEntryInput(ToolInput):
     """Input model for updating time entries."""
 
     time_entry_id: int = Field(..., description="Time entry ID to update", gt=0)
-    hours: float | None = Field(None, description="New hours spent", gt=0)
-    spent_on: str | None = Field(None, description="New date (YYYY-MM-DD)")
+    hours: float | None = Field(
+        None, description="New hours spent, decimal (e.g. 1.5)", gt=0
+    )
+    spent_on: IsoDate | None = Field(None, description="New date (YYYY-MM-DD)")
     activity_id: int | None = Field(None, description="New activity ID", gt=0)
     comment: str | None = Field(None, description="New comment")
 
@@ -46,8 +49,8 @@ class UpdateTimeEntryInput(ToolInput):
 async def list_time_entries(
     work_package_id: int | None = None,
     user_id: int | None = None,
-    from_date: str | None = None,
-    to_date: str | None = None,
+    from_date: IsoDate | None = None,
+    to_date: IsoDate | None = None,
     offset: int = 0,
     page_size: int = 20,
 ) -> str:
@@ -56,8 +59,8 @@ async def list_time_entries(
     Args:
         work_package_id: Optional filter by work package
         user_id: Optional filter by user
-        from_date: Optional start date (YYYY-MM-DD)
-        to_date: Optional end date (YYYY-MM-DD)
+        from_date: Spent on or after this date (YYYY-MM-DD)
+        to_date: Spent on or before this date (YYYY-MM-DD)
         offset: Start row, a multiple of page_size
         page_size: Rows, max 100
 
@@ -74,15 +77,21 @@ async def list_time_entries(
 
         filters = []
         if work_package_id:
-            filters.append(
-                {"work_package": {"operator": "=", "values": [str(work_package_id)]}}
-            )
+            filters += [
+                {"entity_type": {"operator": "=", "values": ["WorkPackage"]}},
+                {"entity_id": {"operator": "=", "values": [str(work_package_id)]}},
+            ]
         if user_id:
             filters.append({"user": {"operator": "=", "values": [str(user_id)]}})
-        if from_date:
-            filters.append({"spent_on": {"operator": ">=", "values": [from_date]}})
-        if to_date:
-            filters.append({"spent_on": {"operator": "<=", "values": [to_date]}})
+        if from_date or to_date:
+            filters.append(
+                {
+                    "spent_on": {
+                        "operator": "<>d",
+                        "values": [from_date or "", to_date or ""],
+                    }
+                }
+            )
 
         filters_json = json.dumps(filters) if filters else None
 

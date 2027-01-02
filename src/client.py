@@ -23,6 +23,8 @@ from urllib.parse import quote, urljoin, urlsplit
 import aiohttp
 import truststore
 
+from src.utils.id_filters import ID_LIST_SHAPE
+
 # Configure logging
 logger = logging.getLogger(__name__)
 
@@ -35,13 +37,15 @@ __version__ = "3.0.0"
 # overwrite a real top-level work-package property.
 _CUSTOM_FIELD_KEY = re.compile(r"^customField\d+$")
 
+_INVALID_QUERY = "urn:openproject-org:api:v3:errors:InvalidQuery"
+
 
 _PAGE_SIZE = 1000
 _COLLECTION_LIMIT = 5000
 
 
-def _offset_to_page(offset: int | None, page_size: int | None) -> int | None:
-    """Translate a caller-supplied row offset into OpenProject's page number.
+def _offset_to_page(offset: int, page_size: int) -> int:
+    """Translate a row offset into OpenProject's page number.
 
     OpenProject API v3's ``offset`` query parameter is a **1-based page number**,
     not a row index (see https://www.openproject.org/docs/api/collections — "offset
@@ -49,14 +53,7 @@ def _offset_to_page(offset: int | None, page_size: int | None) -> int | None:
     ``offset`` as a starting *row* index (0, page_size, 2*page_size, …). Passing
     that value straight through made ``offset=page_size`` request page N and return
     zero results for any multi-page result set (WP #1011).
-
-    Returns ``None`` when ``offset`` is ``None`` so callers can omit the parameter.
     """
-    if offset is None:
-        return None
-    if not page_size or page_size < 1:
-        # No page size to divide by — treat the value as an already-1-based page.
-        return offset if offset >= 1 else 1
     # Clamp to a valid 1-based page: a negative offset floor-divides below 1.
     return max(1, (offset // page_size) + 1)
 
@@ -93,6 +90,19 @@ def without_credentials(text: str, *configured_urls: str | None) -> str:
 
 class ValueNotStoredError(ValueError):
     """A write succeeded, but the server did not store every value that was sent."""
+
+
+class OpenProjectAPIError(Exception):
+    """OpenProject refused the request (4xx, not 429), so a write changed nothing."""
+
+    def __init__(self, message: str, response_text: str):
+        super().__init__(message)
+        self.response_text = response_text
+
+    @property
+    def is_invalid_query(self) -> bool:
+        """Whether OpenProject refused the query, alone or among several errors."""
+        return _INVALID_QUERY in self.response_text
 
 
 class UnconfirmedWriteError(Exception):
@@ -551,6 +561,7 @@ class OpenProjectClient:
             Dict: Response data from the API
 
         Raises:
+            OpenProjectAPIError: If OpenProject refused the request
             UnconfirmedWriteError: If a write was sent and its result is not known
             Exception: If the request fails
         """
@@ -590,6 +601,7 @@ class OpenProjectClient:
             build_content: Returns the headers and body arguments for one attempt
 
         Raises:
+            OpenProjectAPIError: If OpenProject refused the request
             UnconfirmedWriteError: If a write was sent and its result is not known
             Exception: If the request fails
         """
@@ -666,7 +678,7 @@ class OpenProjectClient:
                             f"OPENPROJECT_URL."
                         )
                 if is_refused and status != 429 and (is_write or body is not None):
-                    raise Exception(failure)
+                    raise OpenProjectAPIError(failure, body or "")
                 if is_write and not delivery.reached_server:
                     failure += "\n\nThe request was not sent. Nothing was written."
 
@@ -787,42 +799,61 @@ class OpenProjectClient:
         filters: str | None = None,
         offset: int | None = None,
         page_size: int | None = None,
+        sort_by: str | None = None,
     ) -> dict:
         """
-        Read one page of a paged collection, or all of it without ``page_size``.
+        Read a range of rows of a paged collection, or all without ``page_size``.
 
-        The server lowers ``pageSize`` to its own maximum, so the pages are read
-        until ``total`` elements are present. Reading stops at
-        ``_COLLECTION_LIMIT`` elements; ``total`` is then higher than ``count``.
+        The server lowers ``pageSize`` to its own maximum and counts the pages in
+        that size. The rows are then read in pages of the size that it reports.
+        An answer without ``pageSize`` is the whole collection: OpenProject does
+        not page some collections, such as the queries.
+        Reading stops at ``_COLLECTION_LIMIT`` elements without ``page_size``;
+        ``total`` is then higher than ``count``.
 
         Args:
             endpoint: Collection path without a query string
             filters: Optional JSON-encoded filter string
-            offset: Row that the page starts at
-            page_size: Rows in the page; without it all pages are read
+            offset: First row to read
+            page_size: Number of rows to read; without it all rows are read
+            sort_by: Optional JSON-encoded sort criteria
 
         Returns:
             Dict: One collection response that holds the elements read
         """
-        query = f"pageSize={page_size or _PAGE_SIZE}"
-        if filters:
-            query = f"filters={quote(filters)}&{query}"
-        if page_size:
-            page = _offset_to_page(offset or 0, page_size)
-            return await self._request("GET", f"{endpoint}?{query}&offset={page}")
+        query = f"filters={quote(filters)}&" if filters else ""
+        if sort_by:
+            query += f"sortBy={quote(sort_by)}&"
+        first_row = max(0, offset or 0)
+        end_row = first_row + (page_size or _COLLECTION_LIMIT)
+        size = page_size or _PAGE_SIZE
+        page = _offset_to_page(first_row, size)
 
         elements: list[dict] = []
-        page = 1
         while True:
-            result = await self._request("GET", f"{endpoint}?{query}&offset={page}")
+            result = await self._get_filtered(
+                f"{endpoint}?{query}pageSize={size}&offset={page}", filters
+            )
             batch = result.get("_embedded", {}).get("elements", [])
+            served_size = result.get("pageSize")
+            if served_size is None:
+                elements, skipped = batch, first_row
+                total = result.get("total", len(batch))
+                break
+            if served_size < size:
+                size = served_size
+                elements = []
+                if page != _offset_to_page(first_row, size):
+                    page = _offset_to_page(first_row, size)
+                    continue
             elements.extend(batch)
+            skipped = first_row % size
             total = result.get("total", len(elements))
-            if not batch or len(elements) >= min(total, _COLLECTION_LIMIT):
+            if not batch or page * size >= min(total, end_row):
                 break
             page += 1
 
-        elements = elements[:_COLLECTION_LIMIT]
+        elements = elements[skipped : skipped + end_row - first_row]
         return {
             **result,
             "total": total,
@@ -849,6 +880,21 @@ class OpenProjectClient:
         """
         return await self._get_collection("/projects", filters, offset, page_size)
 
+    async def _get_filtered(self, endpoint: str, filters: str | None) -> dict:
+        """Run a filtered GET; a refusal names the filters that were sent."""
+        try:
+            return await self._request("GET", endpoint)
+        except OpenProjectAPIError as e:
+            if not filters or not e.is_invalid_query:
+                raise
+            raise OpenProjectAPIError(
+                f"{e}\n\nFilters sent: {filters}\n"
+                "Each ID must exist (see the list_* tool for its kind). "
+                f"Parameters that end in _ids take {ID_LIST_SHAPE}. "
+                "Dates take YYYY-MM-DD.",
+                e.response_text,
+            ) from e
+
     async def get_work_packages(
         self,
         project_id: int | None = None,
@@ -862,8 +908,8 @@ class OpenProjectClient:
         Args:
             project_id: Optional project ID to filter by
             filters: Optional JSON-encoded filter string
-            offset: Optional starting index for pagination
-            page_size: Optional number of results per page
+            offset: First row to read
+            page_size: Number of rows to read; without it all rows are read
 
         Returns:
             Dict: API response containing work packages
@@ -873,30 +919,7 @@ class OpenProjectClient:
         else:
             endpoint = "/work_packages"
 
-        # Build query parameters
-        query_params = []
-        if filters:
-            encoded_filters = quote(filters)
-            query_params.append(f"filters={encoded_filters}")
-        # OpenProject's `offset` param is a 1-based page number, not a row index.
-        page = _offset_to_page(offset, page_size)
-        if page is not None:
-            query_params.append(f"offset={page}")
-        if page_size is not None:
-            query_params.append(f"pageSize={page_size}")
-
-        if query_params:
-            endpoint += "?" + "&".join(query_params)
-
-        result = await self._request("GET", endpoint)
-
-        # Ensure proper response structure
-        if "_embedded" not in result:
-            result["_embedded"] = {"elements": []}
-        elif "elements" not in result.get("_embedded", {}):
-            result["_embedded"]["elements"] = []
-
-        return result
+        return await self._get_collection(endpoint, filters, offset, page_size)
 
     async def create_work_package(self, data: dict) -> dict:
         """
@@ -1863,25 +1886,7 @@ class OpenProjectClient:
                 [{"parent": {"operator": "=", "values": [str(parent_id)]}}]
             )
 
-        # Build query parameters
-        query_params = [f"filters={quote(filters)}"]
-        # OpenProject's `offset` param is a 1-based page number, not a row index.
-        page = _offset_to_page(offset, page_size)
-        if page is not None:
-            query_params.append(f"offset={page}")
-        if page_size is not None:
-            query_params.append(f"pageSize={page_size}")
-
-        endpoint = "/work_packages?" + "&".join(query_params)
-        result = await self._request("GET", endpoint)
-
-        # Ensure proper response structure
-        if "_embedded" not in result:
-            result["_embedded"] = {"elements": []}
-        elif "elements" not in result.get("_embedded", {}):
-            result["_embedded"]["elements"] = []
-
-        return result
+        return await self._get_collection("/work_packages", filters, offset, page_size)
 
     async def create_work_package_relation(self, data: dict) -> dict:
         """
@@ -2001,41 +2006,13 @@ class OpenProjectClient:
         Args:
             filters: Optional JSON-encoded filter string (e.g., project_id filter)
             sort_by: Optional JSON-encoded sort criteria (e.g., [["created_at", "asc"]])
-            offset: Optional starting index for pagination
-            page_size: Optional number of results per page
+            offset: First row to read
+            page_size: Number of rows to read; without it all rows are read
 
         Returns:
             Dict: API response containing news entries
         """
-        endpoint = "/news"
-
-        # Build query parameters
-        query_params = []
-        if filters:
-            encoded_filters = quote(filters)
-            query_params.append(f"filters={encoded_filters}")
-        if sort_by:
-            encoded_sort = quote(sort_by)
-            query_params.append(f"sortBy={encoded_sort}")
-        # OpenProject's `offset` param is a 1-based page number, not a row index.
-        page = _offset_to_page(offset, page_size)
-        if page is not None:
-            query_params.append(f"offset={page}")
-        if page_size is not None:
-            query_params.append(f"pageSize={page_size}")
-
-        if query_params:
-            endpoint += "?" + "&".join(query_params)
-
-        result = await self._request("GET", endpoint)
-
-        # Ensure proper response structure
-        if "_embedded" not in result:
-            result["_embedded"] = {"elements": []}
-        elif "elements" not in result.get("_embedded", {}):
-            result["_embedded"]["elements"] = []
-
-        return result
+        return await self._get_collection("/news", filters, offset, page_size, sort_by)
 
     async def get_news_item(self, news_id: int) -> dict:
         """
@@ -2150,11 +2127,9 @@ class OpenProjectClient:
         page_size: int = 20,
     ) -> dict:
         """List notifications for the current API user."""
-        query_params = [f"pageSize={page_size}"]
-        if filters:
-            query_params.append(f"filters={quote(filters)}")
-        endpoint = "/notifications?" + "&".join(query_params)
-        return await self._request("GET", endpoint)
+        return await self._get_collection(
+            "/notifications", filters, page_size=page_size
+        )
 
     async def mark_notification_read(self, notification_id: int) -> bool:
         """Mark a single notification as read."""
@@ -2322,14 +2297,12 @@ class OpenProjectClient:
 
     async def get_queries(self, project_id: int | None = None) -> dict:
         """List saved queries, optionally scoped to a project."""
+        filters = None
         if project_id is not None:
-            filters = quote(
-                json.dumps(
-                    [{"project_id": {"operator": "=", "values": [str(project_id)]}}]
-                )
+            filters = json.dumps(
+                [{"project_id": {"operator": "=", "values": [str(project_id)]}}]
             )
-            return await self._request("GET", f"/queries?filters={filters}")
-        return await self._request("GET", "/queries")
+        return await self._get_collection("/queries", filters)
 
     async def get_query(self, query_id: int) -> dict:
         """Get a saved query by ID, without the work packages that it finds."""
@@ -2572,16 +2545,12 @@ class OpenProjectClient:
 
     async def get_project_storages(self, project_id: int | None = None) -> dict:
         """List project-storage links (which storages are linked to which projects)."""
+        filters = None
         if project_id is not None:
-            from urllib.parse import quote as _q
-
-            filters = _q(
-                json.dumps(
-                    [{"projectId": {"operator": "=", "values": [str(project_id)]}}]
-                )
+            filters = json.dumps(
+                [{"projectId": {"operator": "=", "values": [str(project_id)]}}]
             )
-            return await self._request("GET", f"/project_storages?filters={filters}")
-        return await self._request("GET", "/project_storages")
+        return await self._get_collection("/project_storages", filters)
 
     async def get_project_storage(self, project_storage_id: int) -> dict:
         """Get a single project-storage link by ID."""
