@@ -171,6 +171,7 @@ async def test_time_entries_say_when_the_total_is_partial():
 async def test_report_data_lists_few_raw_items_and_counts_all():
     client, _ = paged_server(total=45)
     client.get_project = AsyncMock(return_value={"id": 1, "name": "P"})
+    client.get_statuses = AsyncMock(return_value=collection())
     client.get_work_packages = AsyncMock(return_value=collection())
     with patch("src.tools.weekly_reports.get_client", return_value=client):
         report = json.loads(
@@ -184,8 +185,11 @@ async def test_report_data_lists_few_raw_items_and_counts_all():
     assert len(report["data"]["members"]) == 20
     assert report["metadata"]["time_entries_count"] == 45
     assert report["metadata"]["incomplete"] == {
-        "members": "showing 20 of 45 raw items",
-        "time_entries": "showing 20 of 45 raw items",
+        "members": "current members, because OpenProject keeps no past ones; "
+        "showing the newest 20 of 45 raw items "
+        "(list_project_members lists all)",
+        "time_entries": "showing the newest 20 of 45 raw items "
+        "(list_time_entries pages through those of all projects)",
     }
 
 

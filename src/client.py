@@ -823,6 +823,7 @@ class OpenProjectClient:
         offset: int | None = None,
         page_size: int | None = None,
         sort_by: str | None = None,
+        at_time: str | None = None,
     ) -> dict:
         """
         Read a range of rows of a paged collection, or all without ``page_size``.
@@ -840,6 +841,7 @@ class OpenProjectClient:
             offset: First row to read
             page_size: Number of rows to read; without it all rows are read
             sort_by: Optional JSON-encoded sort criteria
+            at_time: Optional past time whose state is read (work packages only)
 
         Returns:
             Dict: One collection response that holds the elements read
@@ -847,6 +849,8 @@ class OpenProjectClient:
         query = f"filters={quote(filters)}&" if filters else ""
         if sort_by:
             query += f"sortBy={quote(sort_by)}&"
+        if at_time:
+            query += f"timestamps={quote(at_time)}&"
         first_row = max(0, offset or 0)
         end_row = first_row + (page_size or _COLLECTION_LIMIT)
         size = page_size or _PAGE_SIZE
@@ -924,6 +928,7 @@ class OpenProjectClient:
         filters: str | None = None,
         offset: int | None = None,
         page_size: int | None = None,
+        at_time: str | None = None,
     ) -> dict:
         """
         Retrieve work packages.
@@ -933,6 +938,9 @@ class OpenProjectClient:
             filters: Optional JSON-encoded filter string
             offset: First row to read
             page_size: Number of rows to read; without it all rows are read
+            at_time: Optional ISO timestamp in whole seconds (OpenProject drops
+                fractions); filters and values are then those of that time. Without
+                an Enterprise token, OpenProject refuses a time before yesterday.
 
         Returns:
             Dict: API response containing work packages
@@ -942,7 +950,9 @@ class OpenProjectClient:
         else:
             endpoint = "/work_packages"
 
-        return await self._get_collection(endpoint, filters, offset, page_size)
+        return await self._get_collection(
+            endpoint, filters, offset, page_size, at_time=at_time
+        )
 
     async def create_work_package(self, data: dict) -> dict:
         """

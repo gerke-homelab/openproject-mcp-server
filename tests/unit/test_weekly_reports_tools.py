@@ -28,7 +28,6 @@ def make_mock_client():
             "public": False,
         }
     )
-    # _fetch_all_project_work_packages loops while elements non-empty; return empty to break immediately
     mock_client.get_work_packages = AsyncMock(
         return_value={"_embedded": {"elements": []}, "total": 0}
     )
@@ -38,8 +37,7 @@ def make_mock_client():
     mock_client.get_time_entries = AsyncMock(
         return_value={"_embedded": {"elements": []}}
     )
-    # get_relations doesn't exist on the real client, but the report code silently catches that error
-    # No need to mock it; the AttributeError will be swallowed
+    mock_client.get_statuses = AsyncMock(return_value={"_embedded": {"elements": []}})
     return mock_client
 
 

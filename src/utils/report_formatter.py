@@ -1,9 +1,9 @@
 """Report formatting utilities for weekly reports."""
 
-from datetime import datetime
 from typing import Any
 
-from src.utils.formatting import duration_hours
+from src.utils import dates
+from src.utils.formatting import duration_hours, format_relation_for
 from src.utils.hal import link_target
 
 RAW_ITEMS_LIMIT = 20
@@ -150,14 +150,11 @@ def group_by_status(work_packages: list[dict]) -> dict[str, list[dict]]:
     return groups
 
 
-def detect_blockers(
-    work_packages: list[dict], relations: list[dict] | None = None
-) -> list[dict]:
+def detect_blockers(work_packages: list[dict]) -> list[dict]:
     """Detect blocked work packages and their blockers.
 
     Args:
         work_packages: List of work package dictionaries
-        relations: Optional list of relation dictionaries
 
     Returns:
         List of blocked work packages with blocker information
@@ -180,6 +177,18 @@ def detect_blockers(
     return blockers
 
 
+def format_relations(work_packages: list[dict], relations: list[dict]) -> str:
+    """Format relations as one list for each work package of the report."""
+    reported = {str(wp["id"]) for wp in work_packages}
+    lines: dict[str, str] = {}
+    for rel in relations:
+        source, target = link_target(rel, "from"), link_target(rel, "to")
+        owner = source if source.id in reported else target
+        lines.setdefault(owner.label, "")
+        lines[owner.label] += format_relation_for(rel, int(owner.id or 0))
+    return "\n".join(f"**{label}**\n{items}" for label, items in lines.items())
+
+
 def format_work_package_row(wp: dict) -> str:
     """Format a single work package as a markdown table row.
 
@@ -198,14 +207,7 @@ def format_work_package_row(wp: dict) -> str:
     # Get dates
     due_date = wp.get("dueDate", "N/A")
     updated_at = wp.get("updatedAt", "")
-    if updated_at:
-        try:
-            updated_dt = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
-            updated_date = updated_dt.strftime("%Y-%m-%d")
-        except Exception:
-            updated_date = "N/A"
-    else:
-        updated_date = "N/A"
+    updated_date = dates.local_date(updated_at).isoformat() if updated_at else "N/A"
 
     # Get status and type
     status = link_target(wp, "status").title or "Unknown"
@@ -244,7 +246,7 @@ def format_weekly_report_markdown(
     # Calculate metrics
     metrics = calculate_metrics(work_packages, time_entries)
     grouped_wps = group_by_status(work_packages)
-    blockers = detect_blockers(work_packages, relations)
+    blockers = detect_blockers(work_packages)
 
     # Build report
     report = []
@@ -382,6 +384,10 @@ def format_weekly_report_markdown(
     else:
         report.append("_Không có impediments._\n")
 
+    if relations:
+        report.append("### Phụ thuộc\n")
+        report.append(format_relations(work_packages, relations[:RAW_ITEMS_LIMIT]))
+
     # F. CHẤT LƯỢNG & ỔN ĐỊNH
     report.append("## F. CHẤT LƯỢNG & ỔN ĐỊNH HỆ THỐNG\n")
     report.append(f"**Bug phát sinh tuần:** {metrics['bug_count']}\n")
@@ -442,12 +448,12 @@ def format_report_data_json(
         relations: Optional list of work package relations
 
     Returns:
-        Structured dictionary. The metrics cover all items; the raw time entries
-        and members stop at RAW_ITEMS_LIMIT.
+        Structured dictionary. The metrics cover all items; each raw list stops
+        at RAW_ITEMS_LIMIT.
     """
     metrics = calculate_metrics(work_packages, time_entries)
-    grouped_wps = group_by_status(work_packages)
-    blockers = detect_blockers(work_packages, relations)
+    grouped_wps = group_by_status(work_packages[:RAW_ITEMS_LIMIT])
+    blockers = detect_blockers(work_packages)
 
     return {
         "project": {
@@ -466,5 +472,5 @@ def format_report_data_json(
         "time_entries": time_entries[:RAW_ITEMS_LIMIT],
         "members": members[:RAW_ITEMS_LIMIT],
         "blockers": blockers,
-        "relations": relations or [],
+        "relations": (relations or [])[:RAW_ITEMS_LIMIT],
     }
