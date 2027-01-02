@@ -2654,7 +2654,7 @@ class OpenProjectClient:
         return await self._send("POST", endpoint, build_content, limit)
 
     _ATTACHMENT_CONTAINERS: ClassVar[frozenset[str]] = frozenset(
-        {"work_packages", "wiki_pages", "projects"}
+        {"work_packages", "wiki_pages"}
     )
 
     async def upload_attachment(
@@ -2665,10 +2665,10 @@ class OpenProjectClient:
         filename: str,
         content_type: str = "application/octet-stream",
     ) -> dict:
-        """Upload a file attachment to a work package, wiki page, or project.
+        """Upload a file attachment to a work package or wiki page.
 
         Args:
-            container_type: One of 'work_packages', 'wiki_pages', 'projects'
+            container_type: 'work_packages' or 'wiki_pages'
             container_id: ID of the container resource
             file_bytes: Raw file bytes
             filename: Original filename (used for Content-Disposition)
@@ -2695,7 +2695,7 @@ class OpenProjectClient:
         return True
 
     async def list_attachments(self, container_type: str, container_id: int) -> dict:
-        """List attachments for a work package, wiki page, or project."""
+        """List attachments for a work package or wiki page."""
         return await self._request(
             "GET", f"/{container_type}/{container_id}/attachments"
         )

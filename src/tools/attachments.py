@@ -1,6 +1,8 @@
 """Attachment tools for OpenProject — upload, list, get, delete."""
 
 import base64
+import binascii
+from typing import Literal
 
 from pydantic import Field
 
@@ -9,16 +11,16 @@ from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
 from src.utils.formatting import format_error, format_failure, format_success
 
-_VALID_CONTAINERS = {"work_packages", "wiki_pages", "projects"}
+Container = Literal["work_packages", "wiki_pages"]
+_WHITESPACE = b" \t\r\n"
 
 
 class UploadAttachmentInput(ToolInput):
-    container_type: str = Field(
-        ...,
-        description="Resource type: 'work_packages', 'wiki_pages', or 'projects'",
-    )
+    container_type: Container = Field(..., description="Resource type")
     container_id: int = Field(..., description="ID of the resource to attach to", gt=0)
-    file_content_base64: str = Field(..., description="Base64-encoded file content")
+    file_content_base64: str = Field(
+        ..., description="File content in standard base64, without a 'data:' prefix"
+    )
     filename: str = Field(
         ..., description="Original filename including extension", min_length=1
     )
@@ -30,7 +32,7 @@ class UploadAttachmentInput(ToolInput):
 
 @tracked_tool(tags={"write", "attachments", "attachments-write", "upload_attachment"})
 async def upload_attachment(input: UploadAttachmentInput) -> str:
-    """Upload a file attachment to a work package, wiki page, or project.
+    """Upload a file attachment to a work package or wiki page.
 
     File content must be base64-encoded. Common content_type values:
     'text/plain', 'application/pdf', 'image/png', 'image/jpeg',
@@ -53,16 +55,16 @@ async def upload_attachment(input: UploadAttachmentInput) -> str:
         }
     """
     try:
-        if input.container_type not in _VALID_CONTAINERS:
-            return format_error(
-                f"Invalid container_type '{input.container_type}'. "
-                f"Must be one of: {', '.join(sorted(_VALID_CONTAINERS))}"
-            )
         try:
-            file_bytes = base64.b64decode(input.file_content_base64)
-        except Exception:
+            file_bytes = base64.b64decode(
+                input.file_content_base64.encode("ascii").translate(None, _WHITESPACE),
+                validate=True,
+            )
+        except (binascii.Error, ValueError) as e:
             return format_error(
-                "Invalid base64 in file_content_base64 — could not decode."
+                f"file_content_base64 is not valid base64 ({e}), so nothing was "
+                "uploaded. Send only the encoded file, in the standard alphabet "
+                "(A-Z a-z 0-9 + /) with its = padding, without a 'data:' prefix."
             )
 
         client = get_client()
@@ -86,22 +88,17 @@ async def upload_attachment(input: UploadAttachmentInput) -> str:
 
 
 @tracked_tool(tags={"read", "attachments", "attachments-read", "list_attachments"})
-async def list_attachments(container_type: str, container_id: int) -> str:
-    """List all attachments on a work package, wiki page, or project.
+async def list_attachments(container_type: Container, container_id: int) -> str:
+    """List all attachments on a work package or wiki page.
 
     Args:
-        container_type: One of 'work_packages', 'wiki_pages', 'projects'
+        container_type: 'work_packages' or 'wiki_pages'
         container_id: ID of the resource
 
     Returns:
         List of attachments with IDs, filenames, and sizes
     """
     try:
-        if container_type not in _VALID_CONTAINERS:
-            return format_error(
-                f"Invalid container_type '{container_type}'. "
-                f"Must be one of: {', '.join(sorted(_VALID_CONTAINERS))}"
-            )
         client = get_client()
         result = await client.list_attachments(container_type, container_id)
         items = result.get("_embedded", {}).get("elements", [])

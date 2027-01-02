@@ -245,7 +245,7 @@ See `docs/integration-test-setup.md` for the full click-ops checklist required t
 
 **Custom fields:** Long-text/Markdown fields (`Formattable` type) are auto-wrapped to `{"raw": "..."}` by the client. A verify check raises loudly if a write is silently dropped.
 
-**Attachments:** Uses OpenProject's two-part multipart upload (`metadata` JSON + `file` binary). Returns 500 on instances with misconfigured attachment storage.
+**Attachments:** For work packages and wiki pages; the OpenProject API has no attachments of projects. An upload fails with error 500 if the attachment storage of the instance does not work.
 
 ---
 
