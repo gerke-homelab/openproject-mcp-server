@@ -136,6 +136,14 @@ already trusts needs no configuration, whichever Python build runs the server.
 
 Every tool carries up to 5 tags. Setting `OPENPROJECT_MCP_INCLUDE_TAGS` / `OPENPROJECT_MCP_EXCLUDE_TAGS` controls which tools are registered with the MCP client, improving Claude's tool selection accuracy by reducing noise.
 
+### When to filter
+
+Claude Code loads only the tool names at the start and fetches a definition when it
+needs one, so a filter saves little there. A client that sends every definition to the
+model with each request (for example Claude Code with `ENABLE_TOOL_SEARCH=false`, or
+claude.ai with tool access set to "Always available") gains the most: use the everyday
+recipe below, and add the resource tags you need.
+
 ### Tag types
 
 | Tag | Values | Purpose |
@@ -164,6 +172,9 @@ OPENPROJECT_MCP_EXCLUDE_TAGS=admin
 
 # Mixed: read versions but write time entries (composites)
 OPENPROJECT_MCP_INCLUDE_TAGS=versions-read,time-entries-write
+
+# Everyday work-package tracking, for clients that load every tool at the start
+OPENPROJECT_MCP_INCLUDE_TAGS=work-packages,activities,relations,hierarchy,types,statuses,priorities,projects,versions,users,system
 
 # Hide storage tools (no file server configured)
 OPENPROJECT_MCP_EXCLUDE_TAGS=storages,file-links

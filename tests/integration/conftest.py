@@ -196,7 +196,7 @@ def call_tool(
 
     async def call(tool: str, **arguments: Any) -> str:
         async with Client(server.mcp) as mcp_client:
-            return str((await mcp_client.call_tool(tool, arguments)).data)
+            return str((await mcp_client.call_tool(tool, arguments)).content[0].text)
 
     return call
 

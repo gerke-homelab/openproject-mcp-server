@@ -60,3 +60,17 @@ def test_registry_covers_all_active_tools():
     assert not missing, f"Active tools not tracked: {sorted(missing)}"
     # Spot-check a known tool came through conversion.
     assert "list_work_packages" in registry
+
+
+async def test_every_tool_result_is_sent_once_as_plain_text():
+    from fastmcp import Client
+
+    from src.server import mcp
+
+    async with Client(mcp) as client:
+        wrapped = [t.name for t in await client.list_tools() if t.outputSchema]
+        result = await client.call_tool("list_capabilities", {})
+
+    assert wrapped == []
+    assert result.structured_content is None
+    assert result.content[0].text.startswith("# OpenProject MCP server")

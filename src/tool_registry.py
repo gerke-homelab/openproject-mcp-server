@@ -34,8 +34,14 @@ def tracked_tool(*args: Any, **kwargs: Any):
     function's name (the `name` kwarg if given, else `fn.__name__`), its
     `tags`, and its full docstring into `_ALL_TOOLS`, then delegates to
     `mcp.tool` and returns its result unchanged.
+
+    Tools return text, so by default they have no output schema. With one,
+    FastMCP sends every result a second time as JSON (`{"result": "..."}`),
+    and a client can give the model that escaped copy.
     """
     from src.server import mcp  # lazy import to avoid cycle
+
+    kwargs.setdefault("output_schema", None)
 
     def decorator(fn):
         name = kwargs.get("name") or fn.__name__
