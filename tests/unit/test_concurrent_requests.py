@@ -1,6 +1,7 @@
 """Requests that a tool sends at the same time, and the connections they share."""
 
 import asyncio
+import re
 import ssl
 from collections import defaultdict
 from collections.abc import Callable
@@ -24,6 +25,7 @@ SCHEMA = "/api/v3/work_packages/schemas/12-1"
 ACTIVITIES = f"{WP}/activities"
 PROJECT = "/api/v3/projects/1"
 PROJECTS = "/api/v3/projects"
+FORM = f"{WP}/form"
 
 
 class _Server:
@@ -59,6 +61,7 @@ class _Server:
             "/api/v3/principals": collection({"id": 5, "name": "Ada Author"}),
             PROJECT: {"id": 1, "name": "Parent"},
             PROJECTS: collection({"id": 2, "name": "Child", "active": True}),
+            FORM: {"_type": "Form"},
         }
 
     async def handle(self, request: web.Request) -> web.Response:
@@ -98,6 +101,40 @@ async def _serving():
         yield server
     finally:
         await runner.cleanup()
+
+
+@asynccontextmanager
+async def _closing_after_one_answer(*statuses: int):
+    """A server whose close of a connection crosses the second request on it.
+
+    The request counts as sent for the client, and the server does not see it.
+    """
+    requests: list[str] = []
+    answers = iter(statuses)
+
+    async def serve(reader, writer):
+        try:
+            head = (await reader.readuntil(b"\r\n\r\n")).decode()
+            requests.append(head.split()[0])
+            length = re.search(r"Content-Length: (\d+)", head)
+            await reader.readexactly(int(length[1]) if length else 0)
+            writer.write(
+                f"HTTP/1.1 {next(answers)} Answer\r\nRetry-After: 0\r\n"
+                'Content-Length: 8\r\n\r\n{"id":1}'.encode()
+            )
+            await writer.drain()
+            await reader.read(1)
+        except asyncio.IncompleteReadError:
+            pass
+        finally:
+            writer.close()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+    try:
+        yield OpenProjectClient(base_url=url, api_key="k"), requests
+    finally:
+        server.close()
 
 
 async def _until(condition: Callable[[], bool]) -> None:
@@ -310,6 +347,42 @@ async def test_requests_of_one_tool_call_share_a_connection_and_close_it():
 
             await get_activity(1)
             assert len(server.connections) == 2
+
+
+@pytest.mark.parametrize("method", ["PATCH", "POST", "DELETE"])
+async def test_write_does_not_meet_the_closed_connection_of_a_read(method, monkeypatch):
+    monkeypatch.setattr(OpenProjectClient, "_MAX_RETRIES", 1)
+    async with _closing_after_one_answer(200, 200) as (client, requests):
+        async with shared_sessions():
+            await client._request("GET", "/work_packages/929")
+            await client._request(method, "/work_packages/929", {"subject": "New"})
+
+    assert requests == ["GET", method]
+
+
+async def test_repeated_write_does_not_meet_the_closed_connection_of_the_first(
+    monkeypatch,
+):
+    monkeypatch.setattr(OpenProjectClient, "_MAX_RETRIES", 2)
+    async with _closing_after_one_answer(429, 200) as (client, requests):
+        await client._request("PATCH", "/work_packages/929", {"subject": "New"})
+
+    assert requests == ["PATCH", "PATCH"]
+
+
+async def test_reads_and_forms_share_a_connection_and_each_write_has_its_own():
+    async with _serving() as server:
+        client = OpenProjectClient(base_url=server.url, api_key="k")
+        async with shared_sessions():
+            await client._request("GET", "/work_packages/929")
+            await client._request("POST", "/work_packages/929/form", {})
+            assert len(server.connections) == 1
+            await client._request("PATCH", "/work_packages/929", {})
+            assert len(server.connections) == 2
+            await client._request("PATCH", "/work_packages/929", {})
+            assert len(server.connections) == 3
+            await client._request("GET", "/work_packages/929")
+            assert len(server.connections) == 3
 
 
 async def test_shared_connection_keeps_no_cookies():

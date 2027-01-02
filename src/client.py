@@ -571,18 +571,23 @@ class OpenProjectClient:
         backoff: float = cls._BACKOFF_BASE * (2**attempt)
         return backoff
 
-    def _new_session(self) -> aiohttp.ClientSession:
+    def _new_session(self, keeps_connections: bool = True) -> aiohttp.ClientSession:
         """Open a session that stores no cookies.
 
         With a session cookie, OpenProject could use the login of the cookie in
-        place of the credential in the header. Idle connections expire early, before
-        common servers close them, so that a write does not meet a closed one.
+        place of the credential in the header.
+
+        A server can close a kept connection at any moment. A request that meets
+        this is lost, and looks like one whose answer was lost. A read can be
+        repeated then, but a write cannot, so it needs a session that keeps no
+        connections.
         """
         return aiohttp.ClientSession(
             connector=aiohttp.TCPConnector(
                 ssl=self.ssl_context,
                 limit=self._MAX_CONNECTIONS,
-                keepalive_timeout=self._MAX_IDLE_SECONDS,
+                keepalive_timeout=self._MAX_IDLE_SECONDS if keeps_connections else None,
+                force_close=not keeps_connections,
             ),
             cookie_jar=aiohttp.DummyCookieJar(),
             trace_configs=[_delivery_trace()],
@@ -654,7 +659,11 @@ class OpenProjectClient:
         logger.debug(f"API Request: {method} {safe_url}")
         request_headers = await self._request_headers()
 
-        async with session_of(self, self._new_session) as session:
+        async with (
+            self._new_session(keeps_connections=False)
+            if is_write
+            else session_of(self, self._new_session)
+        ) as session:
             attempt = 0
             while True:
                 delivery = _Delivery()
