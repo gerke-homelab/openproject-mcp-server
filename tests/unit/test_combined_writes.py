@@ -181,7 +181,7 @@ async def test_relation_sends_lag_and_description():
 @pytest.mark.parametrize(
     ("fields", "message"),
     [
-        ({"relations": [{"type": "blocked", "to_id": 12}]}, "blocked by"),
+        ({"relations": [{"type": "bogus", "to_id": 12}]}, "blocked by"),
         ({"relations": [{"type": "blocks", "to_id": 0}]}, "greater than 0"),
         ({"relations": [{"type": "blocks", "to_id": 12, "lag": 1}]}, "lag"),
         (
@@ -583,18 +583,25 @@ def _relation_arguments(relation_type):
     }
 
 
-@pytest.mark.parametrize("refused", ["blocked", "duplicated", "required", "bogus"])
+@pytest.mark.parametrize("refused", ["blocked_by", "parent", "bogus"])
 @pytest.mark.parametrize("tool", _relation_arguments(""))
-async def test_ambiguous_relation_type_is_refused_with_the_valid_words(tool, refused):
+async def test_unknown_relation_type_is_refused_with_the_valid_words(tool, refused):
     is_error, text = await _call_tool(tool, _relation_arguments(refused)[tool])
     assert is_error
     assert [word for word in DIRECTIONS if f"'{word}'" not in text] == []
 
 
 @pytest.mark.parametrize(
-    ("api_name", "words"), [("relates", "relates to"), ("partof", "part of")]
+    ("api_name", "words"),
+    [
+        ("relates", "relates to"),
+        ("partof", "part of"),
+        ("blocked", "blocked by"),
+        ("duplicated", "duplicated by"),
+        ("required", "required by"),
+    ],
 )
-def test_both_relation_tools_accept_the_clear_api_names(api_name, words):
+def test_both_relation_tools_read_an_api_name_as_openproject_does(api_name, words):
     new = _create(relations=[{"type": api_name, "to_id": 12}])
     assert new.relations[0].type == words
     assert CreateRelationInput(from_id=42, to_id=12, type=api_name).type == words

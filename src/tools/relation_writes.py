@@ -18,7 +18,13 @@ from src.client import (
 from src.tools.tool_input import ToolInput
 from src.utils.formatting import format_failure
 
-_WORDS_FOR_API_TYPES = {"relates": "relates to", "partof": "part of"}
+_WORDS_FOR_API_TYPES = {
+    "relates": "relates to",
+    "partof": "part of",
+    "blocked": "blocked by",
+    "duplicated": "duplicated by",
+    "required": "required by",
+}
 _API_TYPES = {words: api_type for api_type, words in _WORDS_FOR_API_TYPES.items()}
 _OPPOSITES = {
     "blocked by": "blocks",
@@ -28,7 +34,7 @@ _OPPOSITES = {
 
 
 def _to_words(relation_type: Any) -> Any:
-    """Accept the two API names whose direction cannot be misread."""
+    """Accept the API name of a type too, with the direction that it has there."""
     if isinstance(relation_type, str):
         return _WORDS_FOR_API_TYPES.get(relation_type, relation_type)
     return relation_type

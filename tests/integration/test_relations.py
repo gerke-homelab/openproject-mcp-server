@@ -158,8 +158,22 @@ async def test_relations_are_read_over_more_than_one_page(
         assert "Incomplete list" not in output
 
 
-async def test_blocked_by_is_stored_and_printed_in_the_requested_direction(
-    client: OpenProjectClient, project_id: int, wp_type_id: int, fresh_wp: int
+@pytest.mark.parametrize(
+    ("relation_type", "stored"),
+    [
+        ("blocked by", "blocks"),
+        ("blocked", "blocks"),
+        ("duplicated", "duplicates"),
+        ("required", "requires"),
+    ],
+)
+async def test_reverse_relation_is_stored_and_printed_in_the_requested_direction(
+    client: OpenProjectClient,
+    project_id: int,
+    wp_type_id: int,
+    fresh_wp: int,
+    relation_type: str,
+    stored: str,
 ) -> None:
     blocker = await client.create_work_package(
         {
@@ -172,10 +186,10 @@ async def test_blocked_by_is_stored_and_printed_in_the_requested_direction(
         with patch("src.tools.relations.get_client", return_value=client):
             text = await create_work_package_relation(
                 CreateRelationInput(
-                    from_id=fresh_wp, to_id=blocker["id"], type="blocked by"
+                    from_id=fresh_wp, to_id=blocker["id"], type=relation_type
                 )
             )
-        assert "**Type**: blocks" in text
+        assert f"**Type**: {stored}" in text
         assert f"**From**: #{blocker['id']}: integration-test-blocker" in text
         assert f"**To**: #{fresh_wp}:" in text
     finally:
