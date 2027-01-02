@@ -37,6 +37,7 @@ from src.utils.formatting import (
 )
 from src.utils.hal import activity_author, embedded_resources, resolve_user_names
 from src.utils.id_filters import IdList, id_filter
+from src.utils.list_details import read_row_details
 
 logger = logging.getLogger(__name__)
 
@@ -234,6 +235,7 @@ async def list_work_packages(
     author_id: int | None = None,
     parent_id: int | None = None,
     no_parent_only: bool = False,
+    details: bool = False,
 ) -> str:
     """List work packages (tasks). All filters combine with AND.
 
@@ -259,6 +261,9 @@ async def list_work_packages(
         author_id: User ID of the author
         parent_id: Parent work package ID (direct children only)
         no_parent_only: If True, only show top-level tasks (ignores parent_id)
+        details: Also show parent, version, % done, last update, open blockers and
+            the newest comment (page_size max 50). To brief on many work packages,
+            use this in place of one get_work_package for each.
 
     Returns:
         Formatted list of work packages matching all specified filters
@@ -441,7 +446,7 @@ async def list_work_packages(
         filters = json.dumps(filters_list) if filters_list else None
 
         # Validate pagination parameters
-        if err := validate_pagination(offset, page_size):
+        if err := validate_pagination(offset, page_size, details):
             return err
 
         result = await client.get_work_packages(
@@ -449,14 +454,17 @@ async def list_work_packages(
             filters=filters,
             offset=offset,
             page_size=page_size,
-            list_fields_only=True,
+            list_fields_only=not details,
         )
 
         work_packages = result.get("_embedded", {}).get("elements", [])
         total = result.get("total", len(work_packages))
 
         # Format response
-        text = format_work_package_list(work_packages)
+        text = format_work_package_list(
+            work_packages,
+            details=await read_row_details(client, work_packages) if details else None,
+        )
 
         text += format_page_footer(offset, page_size, len(work_packages), total)
 

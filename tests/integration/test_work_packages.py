@@ -10,6 +10,7 @@ import pytest
 import pytest_asyncio
 
 from src.client import OpenProjectClient, ValueNotStoredError, _verify_stored
+from src.tools.hierarchy import list_work_package_children
 from src.tools.work_packages import (
     CreateWorkPackageInput,
     UpdateWorkPackageInput,
@@ -1153,3 +1154,34 @@ async def test_close_while_blocked_names_the_blocker(
         assert updated["_links"]["status"]["href"].endswith(f"/{closed_id}")
     finally:
         await client.delete_work_package(blocker["id"])
+
+
+async def test_list_details_show_blocker_comment_and_older_decision(
+    client: OpenProjectClient, project_id: int, wp_type_id: int
+) -> None:
+    created: list[int] = []
+    try:
+        for subject in ("details-epic", "details-blocker", "details-child"):
+            wp = await client.create_work_package(
+                {"project": project_id, "subject": subject, "type": wp_type_id}
+            )
+            created.append(wp["id"])
+        epic, blocker, child = created
+        await client.update_work_package(child, {"parent_id": epic})
+        await client.create_work_package_relation(
+            {"from_id": blocker, "to_id": child, "type": "blocks"}
+        )
+        decision = await client.add_work_package_comment(child, "[DECISION] use A")
+        newest = await client.add_work_package_comment(child, "x" * 2000 + "END")
+
+        with patch("src.tools.hierarchy.get_client", return_value=client):
+            text = await list_work_package_children(epic, details=True)
+    finally:
+        for wp_id in reversed(created):
+            await client.delete_work_package(wp_id)
+
+    assert f"  Parent: #{epic}: details-epic\n" in text
+    assert f"  Open blockers: #{blocker}: details-blocker\n" in text
+    assert f"  Newest of 2 comments (activity #{newest['id']}, " in text
+    assert f"get_activity(activity_id={newest['id']})" in text
+    assert f"Older decisions, read with get_activity: #{decision['id']}\n" in text

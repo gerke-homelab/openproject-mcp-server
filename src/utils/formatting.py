@@ -14,6 +14,7 @@ __all__ = [
     "RELATION_WORDS",
     "change_texts",
     "comment_text",
+    "comments_by_age",
     "duration_hours",
     "format_error",
     "format_failure",
@@ -29,12 +30,14 @@ __all__ = [
     "format_wiki_page_detail",
     "format_work_package_detail",
     "format_work_package_list",
+    "has_decision_label",
 ]
 
 _CUSTOM_FIELD_RE = _re.compile(r"^customField\d+$")
 
 _DURATION = TypeAdapter(timedelta)
 
+_MAX_DETAIL_ROWS = 50
 _COMMENT_BUDGET = 8000
 _EXCERPT_LENGTH = 120
 _LABEL_RE = _re.compile(r"\[[A-Z]+:[A-Z_]+\]")
@@ -125,6 +128,19 @@ def comment_text(activity: dict[str, Any]) -> str:
     return ((activity.get("comment") or {}).get("raw") or "").strip()
 
 
+def comments_by_age(activities: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return the activities that hold a comment, oldest first."""
+    return sorted(
+        (a for a in activities if comment_text(a)),
+        key=lambda a: (a.get("createdAt") or "", a.get("id") or 0),
+    )
+
+
+def has_decision_label(activity: dict[str, Any]) -> bool:
+    """Tell whether a comment has a label such as [DECISION] or [AI:DECISION]."""
+    return bool(_DECISION_LABEL_RE.search(comment_text(activity)))
+
+
 def change_texts(activity: dict[str, Any]) -> list[str]:
     """Return the field changes of an activity as plain text."""
     return [change.get("raw") or "" for change in activity.get("details") or []]
@@ -178,10 +194,7 @@ def _format_comment_history(
     the total stays within ``_COMMENT_BUDGET`` characters. A comment with a label
     such as ``[DECISION]`` or ``[AI:DECISION]`` is complete at any age.
     """
-    comments = sorted(
-        (a for a in activities if comment_text(a)),
-        key=lambda a: (a.get("createdAt") or "", a.get("id") or 0),
-    )
+    comments = comments_by_age(activities)
     first_full = 0
     if not all_comments:
         total = 0
@@ -191,7 +204,7 @@ def _format_comment_history(
                 first_full = min(index + 1, len(comments) - 1)
                 break
     shortened = [
-        index < first_full and not _DECISION_LABEL_RE.search(comment_text(activity))
+        index < first_full and not has_decision_label(activity)
         for index, activity in enumerate(comments)
     ]
 
@@ -253,6 +266,7 @@ def format_work_package_list(
     work_packages: list[dict],
     show_days_overdue: bool = False,
     show_days_until: bool = False,
+    details: dict[int, str] | None = None,
 ) -> str:
     """Format work package list with embedded data and prominent status display.
 
@@ -260,6 +274,7 @@ def format_work_package_list(
         work_packages: List of work package dictionaries from API
         show_days_overdue: If True, show how many days overdue each task is (for overdue filter)
         show_days_until: If True, show how many days until due (for due soon filter)
+        details: More lines for each row, by work package ID
 
     Returns:
         Formatted markdown string with enhanced status visibility
@@ -369,6 +384,8 @@ def format_work_package_list(
             else:
                 text += f"  Due: {due_date}\n"
 
+        if details:
+            text += details[wp["id"]]
         text += "\n"
     return text
 
@@ -554,7 +571,9 @@ def format_success(message: str) -> str:
     return f"✅ {message}"
 
 
-def validate_pagination(offset: int, page_size: int) -> str | None:
+def validate_pagination(
+    offset: int, page_size: int, details: bool = False
+) -> str | None:
     """Validate the row-offset pagination args shared by paged tools.
 
     ``offset`` is a starting *row* index and must be non-negative AND a multiple
@@ -569,6 +588,10 @@ def validate_pagination(offset: int, page_size: int) -> str | None:
     """
     if page_size < 1 or page_size > 100:
         return format_error("page_size must be between 1 and 100")
+    if details and page_size > _MAX_DETAIL_ROWS:
+        return format_error(
+            f"With details=true, page_size must be at most {_MAX_DETAIL_ROWS}"
+        )
     if offset < 0:
         return format_error("offset must be >= 0")
     if offset % page_size != 0:

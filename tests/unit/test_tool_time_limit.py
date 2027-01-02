@@ -26,6 +26,7 @@ from src.time_limit import (
     current_time_limit,
     time_limit,
 )
+from src.tools.work_packages import list_work_packages
 from src.utils import list_fields
 from src.utils.sessions import shared_sessions
 
@@ -516,6 +517,38 @@ async def test_work_package_is_returned_when_only_its_activities_hang():
     assert "/work_packages/7/activities: no complete answer" in activity
     assert "time limit of 5 s for one tool call is used up" in activity
     assert "OPENPROJECT_MCP_TOOL_TIMEOUT" in activity
+
+
+@pytest.mark.parametrize("unread", [[], range(3, 13)])
+async def test_detailed_list_that_reaches_the_limit_names_each_row_without_details(
+    unread,
+):
+    rows = [{"id": number, "subject": "S", "_links": {}} for number in range(1, 13)]
+    comment = {"id": 5, "comment": {"raw": "state"}}
+    hanging = [f"/work_packages/{number}/activities" for number in unread]
+    hanging = hanging or ["/relations"]
+
+    def answer(method, path):
+        path = path.partition("?")[0]
+        if path in hanging:
+            return HANG
+        elements = {"/work_packages": rows, "/relations": []}.get(path, [comment])
+        return {"total": len(elements), "_embedded": {"elements": elements}}
+
+    async with openproject(answer) as (client, _requests):
+        with patch("src.tools.work_packages.get_client", return_value=client):
+            with time_limit(HANG_LIMIT):
+                text = await asyncio.wait_for(list_work_packages(details=True), SAFETY)
+
+    reached = "unknown, the 2 s time limit of this call was reached"
+    shown = text.split("### ")[1:]
+    assert len(shown) == len(rows)
+    for number, row in enumerate(shown, 1):
+        assert f"  Open blockers: {'none visible' if unread else reached}\n" in row
+        assert ("  > state\n" in row) == (number not in unread)
+        assert ("  Comments: unknown, " in row) == (number in unread)
+    if unread:
+        assert f"  Comments: {reached}; try a smaller page_size\n" in shown[-1]
 
 
 async def test_wait_for_a_place_in_the_pool_is_no_connection_time(monkeypatch):
