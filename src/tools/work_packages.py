@@ -374,7 +374,11 @@ async def list_work_packages(
             return err
 
         result = await client.get_work_packages(
-            project_id=project_id, filters=filters, offset=offset, page_size=page_size
+            project_id=project_id,
+            filters=filters,
+            offset=offset,
+            page_size=page_size,
+            list_fields_only=True,
         )
 
         work_packages = result.get("_embedded", {}).get("elements", [])
@@ -516,7 +520,11 @@ async def search_work_packages(
             return err
 
         result = await client.get_work_packages(
-            project_id=project_id, filters=filters, offset=offset, page_size=page_size
+            project_id=project_id,
+            filters=filters,
+            offset=offset,
+            page_size=page_size,
+            list_fields_only=True,
         )
 
         work_packages = result.get("_embedded", {}).get("elements", [])
@@ -1216,7 +1224,10 @@ async def list_overdue_work_packages(
             return format_error("page_size must be between 1 and 100")
 
         result = await client.get_work_packages(
-            project_id=project_id, filters=filters, page_size=page_size
+            project_id=project_id,
+            filters=filters,
+            page_size=page_size,
+            list_fields_only=True,
         )
 
         work_packages = result.get("_embedded", {}).get("elements", [])
@@ -1322,7 +1333,10 @@ async def list_work_packages_due_soon(
             return format_error("page_size must be between 1 and 100")
 
         result = await client.get_work_packages(
-            project_id=project_id, filters=filters, page_size=page_size
+            project_id=project_id,
+            filters=filters,
+            page_size=page_size,
+            list_fields_only=True,
         )
 
         work_packages = result.get("_embedded", {}).get("elements", [])
@@ -1420,7 +1434,10 @@ async def list_unassigned_work_packages(
             return format_error("page_size must be between 1 and 100")
 
         result = await client.get_work_packages(
-            project_id=project_id, filters=filters, page_size=page_size
+            project_id=project_id,
+            filters=filters,
+            page_size=page_size,
+            list_fields_only=True,
         )
 
         work_packages = result.get("_embedded", {}).get("elements", [])
@@ -1520,7 +1537,11 @@ async def list_work_packages_created_recently(
             return format_error("page_size must be between 1 and 100")
 
         result = await client.get_work_packages(
-            project_id=project_id, filters=filters, page_size=page_size
+            project_id=project_id,
+            filters=filters,
+            page_size=page_size,
+            list_fields_only=True,
+            newest_first=True,
         )
 
         work_packages = result.get("_embedded", {}).get("elements", [])
@@ -1528,9 +1549,6 @@ async def list_work_packages_created_recently(
 
         if not work_packages:
             return f"✅ No work packages created in the last {days} day(s)!"
-
-        # Sort by creation date (newest first)
-        work_packages.sort(key=lambda w: w.get("createdAt", ""), reverse=True)
 
         # Format response
         text = f"🆕 **Recently Created Work Packages**: {total} task(s) created in last {days} day(s)\n\n"
@@ -1613,7 +1631,10 @@ async def list_high_priority_work_packages(
         filters = json.dumps(filters_list)
 
         result = await client.get_work_packages(
-            project_id=project_id, filters=filters, page_size=page_size
+            project_id=project_id,
+            filters=filters,
+            page_size=page_size,
+            list_fields_only=True,
         )
 
         work_packages = result.get("_embedded", {}).get("elements", [])

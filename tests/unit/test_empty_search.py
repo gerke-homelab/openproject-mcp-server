@@ -19,7 +19,9 @@ def _client(monkeypatch, **answers):
     client = OpenProjectClient("https://op.test", "k")
     calls = []
 
-    async def get_work_packages(project_id, filters, offset, page_size):
+    async def get_work_packages(
+        project_id, filters, offset, page_size, list_fields_only=False
+    ):
         conditions = {k: v for item in json.loads(filters) for k, v in item.items()}
         field = "text" if "search" in conditions else "subject"
         status = "open" if conditions["status"]["operator"] == "o" else "all"
@@ -111,7 +113,7 @@ async def test_page_past_the_end_is_not_reported_as_no_match(monkeypatch):
     assert len(calls) == 1
 
 
-async def test_search_with_hits_sends_one_request(monkeypatch):
+async def test_search_with_hits_runs_no_other_search(monkeypatch):
     calls = _client(monkeypatch, subject_open=1)
     assert "Hit 0" in await search_work_packages("login")
     assert calls == [("subject_open", None, 20)]

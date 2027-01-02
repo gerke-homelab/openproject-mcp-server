@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from src.client import OpenProjectClient
+from src.client import OpenProjectAPIError, OpenProjectClient
 
 
 def _client(current_status_id, allowed_status_ids):
@@ -147,6 +147,28 @@ def test_close_while_blocked_names_the_open_blockers():
         ]
     ]
     assert not any(call[0] == "PATCH" for call in calls)
+
+
+def test_only_the_printed_fields_of_the_blockers_are_read():
+    c, calls = _blocked_client(blockers=[5])
+    _refusal(c)
+    query = next(e for _, e, _ in calls if e.startswith("/work_packages?"))
+    assert parse_qs(urlsplit(query).query)["select"] == [
+        "total,count,pageSize,offset,elements/id,elements/subject"
+    ]
+
+
+def test_blockers_are_named_when_the_server_refuses_select():
+    c, _ = _blocked_client(blockers=[5])
+    inner = c._request
+
+    async def refuse_select(method, endpoint, data=None):
+        if "select=" in endpoint:
+            raise OpenProjectAPIError("API Error 400", "", 400)
+        return await inner(method, endpoint, data)
+
+    c._request = refuse_select  # type: ignore[assignment]
+    assert "#5 (WP 5)" in _refusal(c)
 
 
 def test_blockers_beyond_the_first_page_are_counted():

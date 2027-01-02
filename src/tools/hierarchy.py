@@ -110,7 +110,10 @@ async def list_work_package_children(
         client = get_client()
 
         result = await client.list_work_package_children(
-            parent_id=work_package_id, offset=offset, page_size=page_size
+            parent_id=work_package_id,
+            offset=offset,
+            page_size=page_size,
+            list_fields_only=True,
         )
 
         children = result.get("_embedded", {}).get("elements", [])
