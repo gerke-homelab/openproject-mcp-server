@@ -12,6 +12,7 @@ from src.tools.tool_input import ToolInput
 from src.utils.formatting import format_error, format_failure, format_success
 
 Container = Literal["work_packages", "wiki_pages"]
+_WHITESPACE = b" \t\r\n"
 
 
 class UploadAttachmentInput(ToolInput):
@@ -56,7 +57,8 @@ async def upload_attachment(input: UploadAttachmentInput) -> str:
     try:
         try:
             file_bytes = base64.b64decode(
-                "".join(input.file_content_base64.split()), validate=True
+                input.file_content_base64.encode("ascii").translate(None, _WHITESPACE),
+                validate=True,
             )
         except (binascii.Error, ValueError) as e:
             return format_error(

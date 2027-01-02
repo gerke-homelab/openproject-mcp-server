@@ -168,8 +168,10 @@ async def test_content_that_is_not_base64_is_refused(content):
     upload.assert_not_awaited()
 
 
-@pytest.mark.parametrize("content", ["aGVsbG8=", "aGVs\nbG8=\n", "aGVs\r\nbG8="])
-async def test_base64_with_line_breaks_keeps_every_byte(content):
+@pytest.mark.parametrize(
+    "content", ["aGVsbG8=", "aGVs\nbG8=\n", "aGVs\r\nbG8=", "aG Vs\tbG8="]
+)
+async def test_base64_with_whitespace_keeps_every_byte(content):
     text, upload = await _upload(content)
     assert text.startswith("✅")
     assert upload.await_args.kwargs["file_bytes"] == b"hello"
