@@ -1,6 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
   "pull-request-title-pattern": "chore(release): release${component} ${version}",
+  "always-update": true,
   "packages": {
     ".": {
       "release-type": "python",

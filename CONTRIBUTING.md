@@ -125,6 +125,18 @@ Merging it creates the tag, the GitHub Release and the changelog entry. No
 artifact is built or attached: the server is installed from a clone (see the
 README).
 
+The workflow acts as a GitHub App, because GitHub starts no checks on a PR that
+a workflow's own `GITHUB_TOKEN` opens. The App trusts the run's OIDC token, so
+this repository holds no key for it. The App accepts only
+`.github/workflows/release-please.yml` on a push to `main`: a rename of that
+file needs a change to the App's policy first. The job is skipped while the
+`RELEASE_APP_CLIENT_ID` Actions variable is not set.
+
+Every push to `main` rebuilds the release PR on the new tip, because `main`
+accepts only an up-to-date branch. That push dismisses an earlier approval, so
+approve the release PR right before you merge it. Do not push to its branch or
+press **Update branch**: the last pusher's own approval does not count.
+
 ## Before opening a PR
 
 ```bash
