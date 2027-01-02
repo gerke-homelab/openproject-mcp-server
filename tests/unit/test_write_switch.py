@@ -16,7 +16,13 @@ from fastmcp import Client
 from src.server import allows_tool, mcp
 from src.tool_registry import all_tools
 
+class NoClient:
+    def __getattr__(self, name):
+        raise RuntimeError("reached the client")
+
 async def main():
+    import src.tools.work_packages as module
+    module.get_client = NoClient
     async with Client(mcp) as client:
         active = sorted(tool.name for tool in await client.list_tools())
         call = await client.call_tool(
