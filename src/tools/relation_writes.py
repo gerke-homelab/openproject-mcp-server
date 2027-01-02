@@ -88,7 +88,9 @@ class NewRelation(ToolInput):
 
     type: RelationType
     to_id: int = Field(..., gt=0)
-    lag: int | None = Field(None, description="Working days, for precedes/follows")
+    lag: int | None = Field(
+        None, description="Working days, for precedes/follows", ge=-2000, le=2000
+    )
     description: str | None = None
 
     @model_validator(mode="after")

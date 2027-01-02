@@ -728,7 +728,7 @@ async def create_work_package(input: CreateWorkPackageInput) -> str:
             data["custom_fields"] = input.custom_fields
 
         if input.relations:
-            await client.require_work_packages([r.to_id for r in input.relations])
+            await client.require_relation_targets([r.to_id for r in input.relations])
 
         not_stored: ValueNotStoredError | None = None
         try:

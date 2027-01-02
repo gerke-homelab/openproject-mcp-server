@@ -1395,9 +1395,12 @@ class OpenProjectClient:
         """
         return await self._request("GET", f"/work_packages/{work_package_id}")
 
-    async def require_work_packages(self, work_package_ids: list[int]) -> None:
+    async def require_relation_targets(self, work_package_ids: list[int]) -> None:
         """
-        Raise if a work package does not exist or the user cannot see it.
+        Raise if the user cannot create a relation to one of the work packages.
+
+        OpenProject links ``addRelation`` only for a user with the right to manage
+        the relations of that work package, and needs this right on both ends.
 
         OpenProject refuses a filter that holds an unknown ID and does not say
         which one, so only then each ID is read on its own.
@@ -1406,7 +1409,7 @@ class OpenProjectClient:
             work_package_ids: The IDs to look up, at most one result page
 
         Raises:
-            ValueError: Names the IDs that were not found
+            ValueError: Names the IDs that were not found or lack the right
         """
         filters = quote(
             json.dumps(
@@ -1422,13 +1425,16 @@ class OpenProjectClient:
         )
         try:
             result = await self._request(
-                "GET", f"/work_packages?filters={filters}&select=elements/id"
+                "GET",
+                f"/work_packages?filters={filters}&pageSize={len(work_package_ids)}",
             )
-            found = {wp["id"] for wp in result["_embedded"]["elements"]}
+            found = {wp["id"]: wp["_links"] for wp in result["_embedded"]["elements"]}
             missing = [i for i in work_package_ids if i not in found]
+            locked = [i for i, links in found.items() if "addRelation" not in links]
         except OpenProjectAPIError as refusal:
             if refusal.status != 400:
                 raise
+            locked = []
             missing = [
                 i for i in work_package_ids if not await self._has_work_package(i)
             ]
@@ -1438,6 +1444,11 @@ class OpenProjectClient:
             raise ValueError(
                 f"Nothing was written. These work packages do not exist, or you "
                 f"cannot see them: {', '.join(f'#{i}' for i in missing)}."
+            )
+        if locked:
+            raise ValueError(
+                f"Nothing was written. You have no right to manage the relations of: "
+                f"{', '.join(f'#{i}' for i in locked)}."
             )
 
     async def _has_work_package(self, work_package_id: int) -> bool:
@@ -2229,9 +2240,14 @@ class OpenProjectClient:
             payload["description"] = data["description"]
 
         # POST to /api/v3/work_packages/{id}/relations
-        return await self._request(
+        result = await self._request(
             "POST", f"/work_packages/{from_id}/relations", payload
         )
+        if result.get("id") is None:
+            raise self._unconfirmed(
+                "POST", None, "The answer has no ID for the new relation."
+            )
+        return result
 
     async def list_work_package_relations(self, filters: str | None = None) -> dict:
         """

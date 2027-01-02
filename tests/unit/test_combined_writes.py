@@ -3,7 +3,6 @@
 import json
 import re
 from unittest.mock import patch
-from urllib.parse import parse_qs
 
 import pytest
 from fastmcp import Client
@@ -39,6 +38,13 @@ WORK_PACKAGE = {
 }
 
 
+def _target(wp_id, can_relate=True):
+    links = {"self": {"href": f"/api/v3/work_packages/{wp_id}"}}
+    if can_relate:
+        links["addRelation"] = {"href": f"/api/v3/work_packages/{wp_id}/relations"}
+    return {"id": wp_id, "_links": links}
+
+
 class FakeServer:
     """Answers the client's requests; an exception as the answer is raised."""
 
@@ -65,7 +71,7 @@ class FakeServer:
             return {"id": 900, "comment": data["comment"]}
         if key == "GET /work_packages":
             ids = re.findall(r"%22(\d+)%22", endpoint)
-            return {"_embedded": {"elements": [{"id": int(i)} for i in ids]}}
+            return {"_embedded": {"elements": [_target(int(i)) for i in ids]}}
         return {"id": 42, "lockVersion": 3}
 
     @staticmethod
@@ -198,6 +204,14 @@ async def test_relation_sends_lag_and_description():
             "parent",
         ),
         (
+            {"relations": [{"type": "follows", "to_id": 12, "lag": 2001}]},
+            "less than or equal to 2000",
+        ),
+        (
+            {"relations": [{"type": "follows", "to_id": 12, "lag": -2001}]},
+            "greater than or equal to -2000",
+        ),
+        (
             {"relations": [{"type": "blocks", "to_id": i} for i in range(1, 12)]},
             "at most 10",
         ),
@@ -213,7 +227,7 @@ def test_create_refuses_bad_links_before_any_request(fields, message):
 async def test_unknown_relation_target_is_named_and_writes_nothing(
     server_names_the_unknown_id,
 ):
-    lookup = {"_embedded": {"elements": [{"id": 12}, {"id": 13}]}}
+    lookup = {"_embedded": {"elements": [_target(12), _target(13)]}}
     if not server_names_the_unknown_id:
         lookup = OpenProjectAPIError("API Error 400: invalid values", "", 400)
     server = FakeServer(
@@ -262,13 +276,21 @@ async def test_targets_are_read_one_by_one_only_after_a_refused_filter():
     assert [key for key, _ in server.requests] == ["GET /work_packages"]
 
 
-async def test_target_check_reads_only_the_ids():
+async def test_target_check_asks_for_all_targets_on_one_page():
     server = FakeServer()
-    await server.run(
-        create_work_package, _create(relations=[{"type": "blocks", "to_id": 12}])
-    )
-    (query,) = [e.partition("?")[2] for e in server.endpoints if "filters=" in e]
-    assert parse_qs(query)["select"] == ["elements/id"]
+    relations = [{"type": "blocks", "to_id": i} for i in range(1, 11)]
+    await server.run(create_work_package, _create(relations=relations))
+    assert server.endpoints[0].endswith("&pageSize=10")
+
+
+async def test_target_that_the_user_cannot_relate_is_named_and_writes_nothing():
+    found = [_target(12), _target(13, can_relate=False)]
+    server = FakeServer(**{"GET /work_packages": {"_embedded": {"elements": found}}})
+    relations = [{"type": "blocks", "to_id": i} for i in (12, 13)]
+    text = await server.run(create_work_package, _create(relations=relations))
+    assert server.writes == []
+    assert "Nothing was written" in text
+    assert "no right to manage the relations of: #13." in text
 
 
 def _fail(other, error):
