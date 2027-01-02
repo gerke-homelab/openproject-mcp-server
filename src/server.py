@@ -8,6 +8,7 @@ import asyncio
 import logging
 import math
 import os
+from collections.abc import Collection
 from typing import TYPE_CHECKING, Any
 
 from dotenv import load_dotenv
@@ -106,6 +107,13 @@ if _include_tags:
     mcp.enable(tags=_include_tags, only=True)
 if _exclude_tags:
     mcp.disable(tags=_exclude_tags)
+
+
+def allows_tool(tags: Collection[str]) -> bool:
+    """Tell whether the tag filter keeps a tool that has these tags active."""
+    is_included = not _include_tags or not _include_tags.isdisjoint(tags)
+    return is_included and (_exclude_tags or set()).isdisjoint(tags)
+
 
 _client: OpenProjectClient | None = None
 _remote: "RemoteAccess | None" = None

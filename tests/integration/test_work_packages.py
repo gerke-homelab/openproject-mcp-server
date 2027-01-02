@@ -1,15 +1,19 @@
 """Integration tests: work packages."""
 
 import json
+import re
 import time
 import uuid
 from unittest.mock import patch
 
 import pytest
+import pytest_asyncio
 
 from src.client import OpenProjectClient, ValueNotStoredError, _verify_stored
 from src.tools.work_packages import (
+    CreateWorkPackageInput,
     UpdateWorkPackageInput,
+    create_work_package,
     search_work_packages,
     unassign_work_package,
     update_work_package,
@@ -930,6 +934,181 @@ async def test_other_notation_of_the_same_value_raises_no_alarm(
     client: OpenProjectClient, fresh_wp: int, field: str, value: object
 ) -> None:
     await client.update_work_package(fresh_wp, {"custom_fields": {field: value}})
+
+
+@pytest_asyncio.fixture
+async def create_with(client: OpenProjectClient, project_id: int, wp_type_id: int):
+    """Run create_work_package with extra fields; delete each new work package."""
+    made: list[int] = []
+
+    async def create(**fields) -> tuple[int, str]:
+        with patch("src.tools.work_packages.get_client", return_value=client):
+            text = await create_work_package(
+                CreateWorkPackageInput(
+                    project_id=project_id,
+                    subject="integration-test-combined",
+                    type_id=wp_type_id,
+                    **fields,
+                )
+            )
+        found = re.search(r"Work package #(\d+) (?:was )?created", text)
+        wp_id = int(found[1]) if found else 0
+        if wp_id:
+            made.append(wp_id)
+        return wp_id, text
+
+    yield create
+    for wp_id in reversed(made):
+        await client.delete_work_package(wp_id)
+
+
+async def _stored_relations(client: OpenProjectClient, wp_id: int) -> set:
+    filters = json.dumps([{"involved": {"operator": "=", "values": [str(wp_id)]}}])
+
+    def end(relation: dict, name: str) -> int:
+        return int(relation["_links"][name]["href"].rsplit("/", 1)[1])
+
+    return {
+        (end(r, "from"), r["type"], end(r, "to"))
+        for r in extract_elements(await client.list_work_package_relations(filters))
+    }
+
+
+async def test_create_stores_the_parent_and_each_relation_direction(
+    client: OpenProjectClient, create_with
+) -> None:
+    words = (
+        "relates to",
+        "blocks",
+        "blocked by",
+        "precedes",
+        "follows",
+        "duplicates",
+        "duplicated by",
+        "includes",
+        "part of",
+        "requires",
+    )
+    parent_id, _ = await create_with()
+    others = {word: (await create_with())[0] for word in words}
+    wp_id, text = await create_with(
+        parent_id=parent_id,
+        relations=[{"type": w, "to_id": i} for w, i in others.items()],
+    )
+
+    assert "❌" not in text
+    assert f"**Parent**: #{parent_id}" in text
+    stored = await client.get_work_package(wp_id)
+    assert stored["_links"]["parent"]["href"].endswith(f"/{parent_id}")
+    assert await _stored_relations(client, wp_id) == {
+        (wp_id, "relates", others["relates to"]),
+        (wp_id, "blocks", others["blocks"]),
+        (others["blocked by"], "blocks", wp_id),
+        (others["precedes"], "follows", wp_id),
+        (wp_id, "follows", others["follows"]),
+        (wp_id, "duplicates", others["duplicates"]),
+        (others["duplicated by"], "duplicates", wp_id),
+        (wp_id, "includes", others["includes"]),
+        (others["part of"], "includes", wp_id),
+        (wp_id, "requires", others["requires"]),
+    }
+
+
+async def test_create_keeps_the_work_package_when_a_relation_is_refused(
+    client: OpenProjectClient, create_with
+) -> None:
+    grandparent_id, _ = await create_with()
+    parent_id, _ = await create_with(parent_id=grandparent_id)
+    other_id, _ = await create_with()
+    wp_id, text = await create_with(
+        parent_id=parent_id,
+        relations=[
+            {"type": "follows", "to_id": grandparent_id},
+            {"type": "blocked by", "to_id": other_id},
+        ],
+    )
+    assert f"Work package #{wp_id} was created. Do not repeat" in text
+    assert f"Failed to create relation '#{wp_id} follows #{grandparent_id}'" in text
+    assert await _stored_relations(client, wp_id) == {(other_id, "blocks", wp_id)}
+
+
+async def test_create_shows_the_dates_that_a_relation_moved(
+    client: OpenProjectClient, create_with
+) -> None:
+    dates = {"start_date": "2027-02-01", "due_date": "2027-02-03"}
+    other_id, _ = await create_with(start_date="2027-03-01", due_date="2027-03-10")
+    wp_id, text = await create_with(
+        **dates, relations=[{"type": "follows", "to_id": other_id, "lag": 2}]
+    )
+    stored = await client.get_work_package(wp_id)
+    assert stored["startDate"] > "2027-03-10"
+    assert f"**Start Date**: {stored['startDate']}\n" in text
+    assert f"**Due Date**: {stored['dueDate']}\n" in text
+    assert "2027-02-01 to 2027-02-03 became" in text
+    assert "❌" not in text
+
+    _, text = await create_with(
+        **dates, relations=[{"type": "precedes", "to_id": other_id}]
+    )
+    assert f"it can move the dates of #{other_id}" in text
+
+
+async def test_create_names_only_the_unknown_relation_target(create_with) -> None:
+    other_id, _ = await create_with()
+    wp_id, text = await create_with(
+        relations=[
+            {"type": "blocks", "to_id": other_id},
+            {"type": "blocks", "to_id": 999999999},
+        ]
+    )
+    assert wp_id == 0
+    assert "#999999999" in text
+    assert f"#{other_id}" not in text
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"parent_id": 999999999},
+        {"relations": [{"type": "relates to", "to_id": 999999999}]},
+    ],
+)
+async def test_create_with_an_unknown_link_creates_nothing(create_with, fields) -> None:
+    wp_id, text = await create_with(**fields)
+    assert wp_id == 0
+    assert "Failed to create work package" in text
+
+
+async def test_update_stores_the_change_and_the_comment(
+    client: OpenProjectClient, fresh_wp: int
+) -> None:
+    comment = "## Done\n\n- first\n- second"
+    with patch("src.tools.work_packages.get_client", return_value=client):
+        text = await update_work_package(
+            UpdateWorkPackageInput(
+                work_package_id=fresh_wp, subject="changed", comment=comment
+            )
+        )
+    assert "**Comment**: added (activity #" in text
+    assert (await client.get_work_package(fresh_wp))["subject"] == "changed"
+    activities = await client.get_work_package_activities(fresh_wp)
+    comments = [a.get("comment", {}).get("raw") for a in extract_elements(activities)]
+    assert comment in comments
+
+
+async def test_refused_update_posts_no_comment(
+    client: OpenProjectClient, fresh_wp: int
+) -> None:
+    with patch("src.tools.work_packages.get_client", return_value=client):
+        text = await update_work_package(
+            UpdateWorkPackageInput(
+                work_package_id=fresh_wp, status_id=999999, comment="Done"
+            )
+        )
+    assert "The comment was not added" in text
+    activities = await client.get_work_package_activities(fresh_wp)
+    comments = [a.get("comment", {}).get("raw") for a in extract_elements(activities)]
+    assert "Done" not in comments
 
 
 async def _closed_status_id(client: OpenProjectClient, wp_id: int) -> int:

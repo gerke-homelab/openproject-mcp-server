@@ -5,7 +5,13 @@ import logging
 from collections.abc import Iterable
 from typing import Any, NamedTuple
 
-__all__ = ["LinkTarget", "activity_author", "link_target", "resolve_user_names"]
+__all__ = [
+    "LinkTarget",
+    "activity_author",
+    "embedded_resources",
+    "link_target",
+    "resolve_user_names",
+]
 
 
 logger = logging.getLogger(__name__)
@@ -23,6 +29,18 @@ class LinkTarget(NamedTuple):
     def label(self) -> str:
         """Return ``#<id>: <title>``."""
         return f"#{self.id or '?'}: {self.title or 'Unknown'}"
+
+
+def embedded_resources(resource: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Return the readable parts of ``_embedded`` by name.
+
+    A part that is not an object is left out. So the report of a completed write
+    loses one detail and not the fact that OpenProject stored it.
+    """
+    embedded = resource.get("_embedded")
+    if not isinstance(embedded, dict):
+        return {}
+    return {name: part for name, part in embedded.items() if isinstance(part, dict)}
 
 
 def link_target(resource: dict[str, Any], rel: str) -> LinkTarget:

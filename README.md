@@ -198,6 +198,8 @@ OPENPROJECT_MCP_EXCLUDE_TAGS=storages,file-links
 # Full access — default when no env var is set
 ```
 
+Three parameters do the write of another tool: `parent_id` and `relations` of `create_work_package`, and `comment` of `update_work_package`. Each one is available only if its own tool is active: `set_work_package_parent` (`hierarchy`), `create_work_package_relation` (`relations`) or `add_work_package_comment` (`activities`). Otherwise it is not in the definition, and the server refuses it. With `OPENPROJECT_MCP_INCLUDE_TAGS`, add these tags to get the parameters.
+
 ### Discovery tools
 
 Two `system` tools help you inspect what's available:

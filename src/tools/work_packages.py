@@ -5,12 +5,20 @@ import json
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Self
 
-from pydantic import Field
+from pydantic import Field, GetJsonSchemaHandler, model_validator
+from pydantic.json_schema import JsonSchemaValue
+from pydantic_core import CoreSchema
 
-from src.server import get_client
+from src.client import (
+    OpenProjectClient,
+    UnconfirmedWriteError,
+    ValueNotStoredError,
+)
+from src.server import allows_tool, get_client
 from src.tool_registry import tracked_tool
+from src.tools.relation_writes import NewRelation, add_relations
 from src.tools.tool_input import ClearableInput, ToolInput
 from src.utils import dates
 from src.utils.concurrency import started
@@ -27,14 +35,54 @@ from src.utils.formatting import (
     format_work_package_list,
     validate_pagination,
 )
-from src.utils.hal import activity_author, resolve_user_names
+from src.utils.hal import activity_author, embedded_resources, resolve_user_names
 from src.utils.id_filters import IdList, id_filter
 
 logger = logging.getLogger(__name__)
 
 
+def _own_tool(resource: str, name: str) -> tuple[str, frozenset[str]]:
+    return name, frozenset({"write", resource, f"{resource}-write", name})
+
+
+OWN_TOOLS = {
+    "parent_id": _own_tool("hierarchy", "set_work_package_parent"),
+    "relations": _own_tool("relations", "create_work_package_relation"),
+    "comment": _own_tool("activities", "add_work_package_comment"),
+}
+
+
+class CombinedWriteInput(ToolInput):
+    """Input whose fields can do the write of another tool.
+
+    If the tag filter hides that tool, the field is refused and is not in the
+    definition. Otherwise a filter on the tool would not prevent its write.
+    """
+
+    @model_validator(mode="after")
+    def _refuse_writes_of_hidden_tools(self) -> Self:
+        for field, (tool, tags) in OWN_TOOLS.items():
+            if getattr(self, field, None) and not allows_tool(tags):
+                raise ValueError(
+                    f"{field} is not available: the tag filter of this server hides "
+                    f"{tool}, which does the same write. Nothing was written."
+                )
+        return self
+
+    @classmethod
+    def __get_pydantic_json_schema__(
+        cls, core_schema: CoreSchema, handler: GetJsonSchemaHandler
+    ) -> JsonSchemaValue:
+        schema = handler(core_schema)
+        properties = handler.resolve_ref_schema(schema)["properties"]
+        for field, (_, tags) in OWN_TOOLS.items():
+            if not allows_tool(tags):
+                properties.pop(field, None)
+        return schema
+
+
 # Pydantic models for type-safe input validation
-class CreateWorkPackageInput(ToolInput):
+class CreateWorkPackageInput(CombinedWriteInput):
     """Input model for creating work packages with validation."""
 
     project_id: int = Field(
@@ -66,9 +114,27 @@ class CreateWorkPackageInput(ToolInput):
             "List, user, version and hierarchy fields are not supported."
         ),
     )
+    parent_id: int | None = Field(None, description="Parent work package ID", gt=0)
+    relations: list[NewRelation] | None = Field(None, max_length=10)
+
+    @model_validator(mode="after")
+    def _refuse_relations_that_openproject_refuses(self) -> "CreateWorkPackageInput":
+        targets = [relation.to_id for relation in self.relations or []]
+        repeated = sorted({i for i in targets if targets.count(i) > 1})
+        if repeated:
+            raise ValueError(
+                "OpenProject allows one relation between two work packages; given "
+                f"more than once: {', '.join(f'#{i}' for i in repeated)}."
+            )
+        if self.parent_id in targets:
+            raise ValueError(
+                f"#{self.parent_id} is the parent; OpenProject refuses a relation to "
+                "it."
+            )
+        return self
 
 
-class UpdateWorkPackageInput(ClearableInput):
+class UpdateWorkPackageInput(CombinedWriteInput, ClearableInput):
     """Input model for updating work packages with validation.
 
     An omitted field keeps its value. An explicit null clears the field.
@@ -136,6 +202,11 @@ class UpdateWorkPackageInput(ClearableInput):
             "allowed options if not. Set False to skip the check (e.g. trusted "
             "bulk loads / migrations where the status is known-valid)."
         ),
+    )
+    comment: str | None = Field(
+        None,
+        description="Comment (markdown) to add if the update succeeds",
+        pattern=r"\S",
     )
 
 
@@ -552,6 +623,52 @@ async def search_work_packages(
         return format_error(f"Failed to search work packages: {e!s}")
 
 
+async def _complete_create(
+    client: OpenProjectClient,
+    result: dict[str, Any],
+    relations: list[NewRelation],
+    not_stored: ValueNotStoredError | None,
+) -> str:
+    """Create the relations of a new work package and describe the result."""
+    wp_id = result["id"]
+    wp_subject = result.get("subject")
+
+    added = await add_relations(client, result, relations)
+    if not_stored:
+        failure = format_failure("create work package", not_stored)
+        return f"{failure}\n\n{added.text}".rstrip()
+
+    if added.is_complete:
+        text = format_success(f"Work package #{wp_id} created successfully!\n\n")
+    else:
+        text = (
+            f"⚠️ Work package #{wp_id} was created. Do not repeat "
+            f"create_work_package; complete only the steps marked ❌.\n\n"
+        )
+    text += f"**Subject**: {wp_subject}\n"
+
+    embedded = embedded_resources(result)
+    if "type" in embedded:
+        text += f"**Type**: {embedded['type'].get('name', 'Unknown')}\n"
+    if "status" in embedded:
+        text += f"**Status**: {embedded['status'].get('name', 'Unknown')}\n"
+    if "priority" in embedded:
+        text += f"**Priority**: {embedded['priority'].get('name', 'Unknown')}\n"
+    if "assignee" in embedded:
+        text += f"**Assignee**: {embedded['assignee'].get('name', 'Unassigned')}\n"
+
+    if "parent" in embedded:
+        parent = embedded["parent"]
+        text += f"**Parent**: #{parent.get('id')} {parent.get('subject')}\n"
+
+    if added.work_package.get("startDate"):
+        text += f"**Start Date**: {added.work_package['startDate']}\n"
+    if added.work_package.get("dueDate"):
+        text += f"**Due Date**: {added.work_package['dueDate']}\n"
+
+    return text + added.text
+
+
 @tracked_tool(
     tags={"write", "work-packages", "work-packages-write", "create_work_package"}
 )
@@ -597,6 +714,8 @@ async def create_work_package(input: CreateWorkPackageInput) -> str:
             data["assignee_id"] = input.assignee_id
         if input.version_id is not None:
             data["version_id"] = input.version_id
+        if input.parent_id is not None:
+            data["parent_id"] = input.parent_id
 
         # Add date fields (use camelCase for API)
         if input.start_date is not None:
@@ -608,36 +727,38 @@ async def create_work_package(input: CreateWorkPackageInput) -> str:
         if input.custom_fields:
             data["custom_fields"] = input.custom_fields
 
-        # Create work package
-        result = await client.create_work_package(data)
+        if input.relations:
+            await client.require_relation_targets([r.to_id for r in input.relations])
 
-        # Format success response
-        wp_id = result.get("id")
-        wp_subject = result.get("subject")
+        not_stored: ValueNotStoredError | None = None
+        try:
+            result = await client.create_work_package(data)
+        except ValueNotStoredError as e:
+            not_stored = e
+            result = e.resource
 
-        text = format_success(f"Work package #{wp_id} created successfully!\n\n")
-        text += f"**Subject**: {wp_subject}\n"
-
-        # Add embedded data
-        embedded = result.get("_embedded", {})
-        if "type" in embedded:
-            text += f"**Type**: {embedded['type'].get('name', 'Unknown')}\n"
-        if "status" in embedded:
-            text += f"**Status**: {embedded['status'].get('name', 'Unknown')}\n"
-        if "priority" in embedded:
-            text += f"**Priority**: {embedded['priority'].get('name', 'Unknown')}\n"
-        if "assignee" in embedded:
-            text += f"**Assignee**: {embedded['assignee'].get('name', 'Unassigned')}\n"
-
-        if result.get("startDate"):
-            text += f"**Start Date**: {result['startDate']}\n"
-        if result.get("dueDate"):
-            text += f"**Due Date**: {result['dueDate']}\n"
-
-        return text
+        try:
+            return await _complete_create(
+                client, result, input.relations or [], not_stored
+            )
+        except Exception as e:
+            return (
+                f"⚠️ Work package #{result['id']} was created. Do not repeat "
+                f"create_work_package. A later answer from OpenProject was not "
+                f"readable ({type(e).__name__}: {e}). Check the work package and its "
+                f"relations with get_work_package, then add only what is missing."
+            )
 
     except Exception as e:
-        return format_failure("create work package", e)
+        text = format_failure("create work package", e)
+        if input.relations:
+            text += "\n\nNo relation was created."
+        return text
+
+
+def _comment_call(work_package_id: int, comment: str) -> str:
+    arguments = {"work_package_id": work_package_id, "comment": comment}
+    return f"call add_work_package_comment {json.dumps(arguments, ensure_ascii=False)}"
 
 
 @tracked_tool(
@@ -673,7 +794,7 @@ async def update_work_package(input: UpdateWorkPackageInput) -> str:
         api_names = {"start_date": "startDate", "due_date": "dueDate"}
         provided = input.model_dump(
             exclude_unset=True,
-            exclude={"work_package_id", "validate_status_transition"},
+            exclude={"work_package_id", "validate_status_transition", "comment"},
         )
         data: dict[str, Any] = {
             api_names.get(name, name): value
@@ -684,40 +805,67 @@ async def update_work_package(input: UpdateWorkPackageInput) -> str:
             data["validate_status_transition"] = input.validate_status_transition
 
         if not data:
-            return format_error("No fields provided to update")
+            hint = ". For a comment alone, use add_work_package_comment"
+            return format_error(
+                f"No fields provided to update{hint if input.comment else ''}"
+            )
 
-        # Update work package
         result = await client.update_work_package(input.work_package_id, data)
-
-        # Format success response
         wp_id = result.get("id")
         wp_subject = result.get("subject")
 
-        text = format_success(f"Work package #{wp_id} updated successfully!\n\n")
-        text += f"**Subject**: {wp_subject}\n"
-
-        # Add embedded data
-        embedded = result.get("_embedded", {})
+        details = f"**Subject**: {wp_subject}\n"
+        embedded = embedded_resources(result)
         if "type" in embedded:
-            text += f"**Type**: {embedded['type'].get('name', 'Unknown')}\n"
+            details += f"**Type**: {embedded['type'].get('name', 'Unknown')}\n"
         if "status" in embedded:
-            text += f"**Status**: {embedded['status'].get('name', 'Unknown')}\n"
+            details += f"**Status**: {embedded['status'].get('name', 'Unknown')}\n"
         if "priority" in embedded:
-            text += f"**Priority**: {embedded['priority'].get('name', 'Unknown')}\n"
+            details += f"**Priority**: {embedded['priority'].get('name', 'Unknown')}\n"
         if "assignee" in embedded:
-            text += f"**Assignee**: {embedded['assignee'].get('name', 'Unassigned')}\n"
+            details += (
+                f"**Assignee**: {embedded['assignee'].get('name', 'Unassigned')}\n"
+            )
 
         if result.get("startDate"):
-            text += f"**Start Date**: {result['startDate']}\n"
+            details += f"**Start Date**: {result['startDate']}\n"
         if result.get("dueDate"):
-            text += f"**Due Date**: {result['dueDate']}\n"
+            details += f"**Due Date**: {result['dueDate']}\n"
         if result.get("percentageDone") is not None:
-            text += f"**Progress**: {result['percentageDone']}%\n"
+            details += f"**Progress**: {result['percentageDone']}%\n"
 
-        return text
+        comment_line = ""
+        text = format_success(f"Work package #{wp_id} updated successfully!\n\n")
+        if input.comment:
+            try:
+                activity = await client.add_work_package_comment(
+                    input.work_package_id, input.comment
+                )
+                comment_line = f"**Comment**: added (activity #{activity.get('id')})\n"
+            except ValueNotStoredError as e:
+                comment_line = f"{format_failure('add comment', e)}\n"
+            except Exception as e:
+                text = (
+                    f"⚠️ Work package #{wp_id} was updated. Do not repeat "
+                    f"update_work_package; complete only the step marked ❌.\n\n"
+                )
+                comment_line = (
+                    f"{format_failure('add comment', e)}\n"
+                    "If it is missing, "
+                    f"{_comment_call(input.work_package_id, input.comment)}"
+                )
+        return text + details + comment_line
 
     except Exception as e:
-        return format_failure("update work package", e)
+        text = format_failure("update work package", e)
+        if input.comment:
+            text += "\n\nThe comment was not added. "
+            if isinstance(e, (ValueNotStoredError, UnconfirmedWriteError)):
+                call = _comment_call(input.work_package_id, input.comment)
+                text += f"If you do not repeat the update, {call}"
+            else:
+                text += "Repeat the update together with the comment."
+        return text
 
 
 @tracked_tool(
