@@ -19,7 +19,8 @@ from fastmcp import Client, FastMCP
 
 from src.client import OpenProjectClient, UnconfirmedWriteError
 from src.server import ToolTimeLimit, mcp
-from src.time_limit import current_time_limit, time_limit
+from src.time_limit import DEFAULT_SECONDS, current_time_limit, time_limit
+from src.utils import list_fields
 from src.utils.sessions import shared_sessions
 
 HANG = "hang"
@@ -479,6 +480,12 @@ async def test_retry_uses_the_dns_answer_that_came_after_the_connection_limit(
         with time_limit(LONG_LIMIT):
             assert await client._request("POST", "/items", {}) == {"id": 1}
     assert lookups == ["op.test"]
+
+
+@pytest.mark.parametrize("seconds", [DEFAULT_SECONDS, 10])
+def test_list_without_side_data_has_time_for_a_whole_read(seconds):
+    left = seconds - list_fields._SIDE_DATA_SECONDS
+    assert left >= OpenProjectClient._READ_SHARE * seconds
 
 
 def test_limit_is_configurable():
