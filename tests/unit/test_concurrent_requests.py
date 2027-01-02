@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import pytest
 from aiohttp import web
+from tool_failure import failure
 
 from src.client import OpenProjectClient
 from src.time_limit import current_time_limit, time_limit
@@ -205,11 +206,11 @@ async def test_slow_activities_do_not_delay_the_other_requests():
 async def test_refused_work_package_gives_its_own_error_and_cancels_the_rest():
     async with _serving() as server:
         server.errors = {WP: 404, ACTIVITIES: 403}
-        early = await _get_work_package(server)
+        early = await failure(_get_work_package(server))
         server.errors = {WP: 404}
         server.arrived.clear()
         server.answers_after = {WP: ACTIVITIES, ACTIVITIES: "never"}
-        late = await asyncio.wait_for(_get_work_package(server), 10)
+        late = await failure(asyncio.wait_for(_get_work_package(server), 10))
         await asyncio.wait_for(_until(lambda: server.cancelled == [ACTIVITIES]), 10)
 
     assert early == late
@@ -229,7 +230,7 @@ async def test_error_of_the_parent_project_wins_over_an_earlier_error():
     async with _serving() as server:
         server.errors = {PROJECT: 404, PROJECTS: 403}
         server.answers_after = {PROJECT: PROJECTS}
-        text = await asyncio.wait_for(_get_subprojects(server), 10)
+        text = await failure(asyncio.wait_for(_get_subprojects(server), 10))
 
     assert "Parent project #1 not found" in text
     assert f"error of {PROJECT}" in text
@@ -291,7 +292,7 @@ async def test_session_that_cannot_open_gives_an_error_and_leaves_no_request():
         patch.object(client, "get_work_package_activities", record),
         patch("src.tools.work_packages.get_client", return_value=client),
     ):
-        text = await get_work_package(929)
+        text = await failure(get_work_package(929))
 
     assert "Failed to get work package #929: no free socket" in text
     assert [r for r in requests if getcoroutinestate(r) == CORO_CREATED] == []
@@ -461,7 +462,7 @@ async def test_request_beside_a_refused_one_is_not_repeated(
     async with _serving() as server:
         server.errors = {needed: 503, beside: 503}
         server.answers_after = {needed: beside}
-        text = await asyncio.wait_for(call(server), 10)
+        text = await failure(asyncio.wait_for(call(server), 10))
 
     assert f"error of {needed}" in text
     assert server.requests.count(f"GET {needed}") == OpenProjectClient._MAX_RETRIES

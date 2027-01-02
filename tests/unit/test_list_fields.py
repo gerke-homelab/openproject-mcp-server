@@ -11,6 +11,7 @@ from urllib.parse import parse_qs
 
 import pytest
 from aiohttp import web
+from tool_failure import failure
 
 from src import server
 from src.client import OpenProjectAPIError, OpenProjectClient
@@ -314,9 +315,8 @@ async def test_a_refused_filter_gives_the_error_of_the_full_request(api):
     text = "urn:openproject-org:api:v3:errors:InvalidQuery: Type filter has invalid values."
     api.refuse("filters=", 400, text)
 
-    result = await list_work_packages(type_ids=[999], page_size=PAGE)
+    result = await failure(list_work_packages(type_ids=[999], page_size=PAGE))
 
-    assert result.startswith("❌")
     assert "API Error 400" in result
     assert "Type filter has invalid values." in result
     assert "Filters sent:" in result
@@ -326,7 +326,7 @@ async def test_a_refused_filter_gives_the_error_of_the_full_request(api):
 async def test_other_errors_are_reported_without_a_second_list_request(api, status):
     api.refuse("work_packages", status, "no")
 
-    result = await list_work_packages(page_size=PAGE)
+    result = await failure(list_work_packages(page_size=PAGE))
 
     assert f"API Error {status}: no" in result
     assert api.full_lists == []
@@ -586,9 +586,9 @@ async def test_a_status_that_the_user_cannot_read_is_not_shown_as_open(api):
 async def test_a_list_fails_if_the_statuses_cannot_be_read(api):
     api.refuse("/statuses", 403, "no access")
 
-    text = await list_work_packages(active_only=False, page_size=PAGE)
+    text = await failure(list_work_packages(active_only=False, page_size=PAGE))
 
-    assert text.startswith("❌ Error: Failed to list work packages: API Error 403")
+    assert text.startswith("Failed to list work packages: API Error 403")
 
 
 def _due(row: dict[str, Any]) -> str:

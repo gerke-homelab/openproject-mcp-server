@@ -7,6 +7,7 @@ from unittest.mock import patch
 import pytest
 from fastmcp import Client
 from pydantic import ValidationError
+from tool_failure import failure
 
 from src.client import (
     OpenProjectAPIError,
@@ -145,7 +146,7 @@ async def test_create_without_relations_sends_no_extra_request():
 
 async def test_create_reports_a_parent_that_was_not_stored():
     server = FakeServer(**{CREATE: {"id": 42, "subject": "new"}})
-    text = await server.run(create_work_package, _create(parent_id=7))
+    text = await failure(server.run(create_work_package, _create(parent_id=7)))
     assert "Work package #42 was created" in text
     assert "parent: asked for id 7, stored nothing" in text
     assert "✅" not in text
@@ -242,7 +243,7 @@ async def test_unknown_relation_target_is_named_and_writes_nothing(
         }
     )
     relations = [{"type": "blocks", "to_id": i} for i in (12, 99, 13)]
-    text = await server.run(create_work_package, _create(relations=relations))
+    text = await failure(server.run(create_work_package, _create(relations=relations)))
     assert server.writes == []
     assert "Nothing was written" in text
     assert "cannot see them: #99." in text
@@ -264,8 +265,10 @@ async def test_unknown_relation_target_is_named_and_writes_nothing(
 )
 async def test_failed_target_check_is_not_reported_as_an_unknown_target(answers):
     server = FakeServer(**answers)
-    text = await server.run(
-        create_work_package, _create(relations=[{"type": "blocks", "to_id": 12}])
+    text = await failure(
+        server.run(
+            create_work_package, _create(relations=[{"type": "blocks", "to_id": 12}])
+        )
     )
     assert server.writes == []
     assert "Failed to create work package: API Error" in text
@@ -275,8 +278,10 @@ async def test_failed_target_check_is_not_reported_as_an_unknown_target(answers)
 async def test_targets_are_read_one_by_one_only_after_a_refused_filter():
     denied = OpenProjectAPIError("API Error 401: key", "", 401)
     server = FakeServer(**{"GET /work_packages": denied})
-    await server.run(
-        create_work_package, _create(relations=[{"type": "blocks", "to_id": 12}])
+    await failure(
+        server.run(
+            create_work_package, _create(relations=[{"type": "blocks", "to_id": 12}])
+        )
     )
     assert [key for key, _ in server.requests] == ["GET /work_packages"]
 
@@ -292,7 +297,7 @@ async def test_target_that_the_user_cannot_relate_is_named_and_writes_nothing():
     found = [_target(12), _target(13, can_relate=False)]
     server = FakeServer(**{"GET /work_packages": {"_embedded": {"elements": found}}})
     relations = [{"type": "blocks", "to_id": i} for i in (12, 13)]
-    text = await server.run(create_work_package, _create(relations=relations))
+    text = await failure(server.run(create_work_package, _create(relations=relations)))
     assert server.writes == []
     assert "Nothing was written" in text
     assert "no right to manage the relations of: #13." in text
@@ -317,7 +322,7 @@ async def test_refused_relation_keeps_the_work_package_and_the_next_relation():
         {"type": "blocked by", "to_id": 12},
         {"type": "relates to", "to_id": 13},
     ]
-    text = await server.run(create_work_package, _create(relations=relations))
+    text = await failure(server.run(create_work_package, _create(relations=relations)))
     assert server.writes == [CREATE, "POST /work_packages/12/relations", RELATE]
     first_line = text.splitlines()[0]
     assert "Work package #42 was created" in first_line
@@ -339,7 +344,7 @@ async def test_refused_relation_keeps_the_work_package_and_the_next_relation():
 async def test_relations_stop_when_the_server_gives_no_clear_answer(error):
     server = FakeServer(relation=_fail(13, error))
     relations = [{"type": "follows", "to_id": i} for i in (12, 13, 14, 15)]
-    text = await server.run(create_work_package, _create(relations=relations))
+    text = await failure(server.run(create_work_package, _create(relations=relations)))
     assert server.requests[-1][0] == RELATE
     assert server.writes == [CREATE, RELATE, RELATE]
     assert "Work package #42 was created. Do not repeat" in text.splitlines()[0]
@@ -357,7 +362,9 @@ async def test_call_for_a_failed_relation_creates_the_same_relation(words):
     if words in ("follows", "precedes"):
         relation["lag"] = 2
     failing = FakeServer(relation=REFUSED)
-    text = await failing.run(create_work_package, _create(relations=[relation]))
+    text = await failure(
+        failing.run(create_work_package, _create(relations=[relation]))
+    )
     (call,) = _calls(text, "create_work_package_relation")
     assert None not in call["input"].values()
     direct = FakeServer()
@@ -413,7 +420,7 @@ async def test_dates_are_shown_without_a_remark_when_nothing_moved_them():
 async def test_create_answer_without_an_id_is_unknown_and_sends_no_relation(relations):
     created = {key: value for key, value in WORK_PACKAGE.items() if key != "id"}
     server = FakeServer(**{CREATE: created})
-    text = await server.run(create_work_package, _create(relations=relations))
+    text = await failure(server.run(create_work_package, _create(relations=relations)))
     assert "The result is unknown" in text
     assert "before you repeat the call" in text
     assert "Failed to" not in text
@@ -486,10 +493,10 @@ async def test_relation_that_lost_a_value_is_not_offered_again():
         {"type": "follows", "to_id": 12, "lag": 2},
         {"type": "blocks", "to_id": 13},
     ]
-    text = await server.run(create_work_package, _create(relations=relations))
+    text = await failure(server.run(create_work_package, _create(relations=relations)))
     assert server.writes == [CREATE, RELATE, RELATE]
     assert "Work package #42 was created. Do not repeat" in text.splitlines()[0]
-    assert "#42 follows #12: ❌" in text
+    assert "❌ #42 follows #12: Relation #1012 was created" in text
     assert "Relation #1012 was created, but OpenProject did not store every" in text
     assert "lag: asked for 2, stored nothing" in text
     assert "#42 blocks #13: other 13 (relation #1013)" in text
@@ -500,17 +507,21 @@ async def test_relation_that_lost_a_value_is_not_offered_again():
 
 async def test_unknown_follows_relation_warns_about_the_dates():
     server = FakeServer(relation=UNKNOWN)
-    text = await server.run(
-        create_work_package, _create(relations=[{"type": "follows", "to_id": 12}])
+    text = await failure(
+        server.run(
+            create_work_package, _create(relations=[{"type": "follows", "to_id": 12}])
+        )
     )
     assert "possibly moved the dates of #42" in text
 
 
 async def test_relations_are_made_when_another_value_was_not_stored():
     server = FakeServer(**{CREATE: {"id": 42, "subject": "new"}})
-    text = await server.run(
-        create_work_package,
-        _create(parent_id=7, relations=[{"type": "blocks", "to_id": 12}]),
+    text = await failure(
+        server.run(
+            create_work_package,
+            _create(parent_id=7, relations=[{"type": "blocks", "to_id": 12}]),
+        )
     )
     assert server.writes == [CREATE, RELATE]
     assert "parent: asked for id 7" in text
@@ -519,8 +530,10 @@ async def test_relations_are_made_when_another_value_was_not_stored():
 
 async def test_create_answer_without_an_id_sends_no_relation():
     server = FakeServer(**{CREATE: {}})
-    text = await server.run(
-        create_work_package, _create(relations=[{"type": "blocks", "to_id": 12}])
+    text = await failure(
+        server.run(
+            create_work_package, _create(relations=[{"type": "blocks", "to_id": 12}])
+        )
     )
     assert server.writes == [CREATE]
     assert "Failed to create" not in text
@@ -529,8 +542,10 @@ async def test_create_answer_without_an_id_sends_no_relation():
 
 async def test_failed_create_sends_no_relation():
     server = FakeServer(**{CREATE: Exception("API Error 422")})
-    text = await server.run(
-        create_work_package, _create(relations=[{"type": "blocks", "to_id": 12}])
+    text = await failure(
+        server.run(
+            create_work_package, _create(relations=[{"type": "blocks", "to_id": 12}])
+        )
     )
     assert server.writes == [CREATE]
     assert "Failed to create work package" in text
@@ -551,7 +566,9 @@ COMMENT_TEXT = 'Says "done" {x}\n\n- path C:\\new\n- größer'
 
 async def test_comment_is_not_offered_alone_after_a_refused_update():
     server = FakeServer(**{UPDATE: OpenProjectAPIError("API Error 409", "", 409)})
-    text = await server.run(update_work_package, _update(subject="new", comment="Done"))
+    text = await failure(
+        server.run(update_work_package, _update(subject="new", comment="Done"))
+    )
     assert server.writes == [UPDATE]
     assert "Failed to update work package" in text
     assert "The comment was not added" in text
@@ -561,8 +578,8 @@ async def test_comment_is_not_offered_alone_after_a_refused_update():
 @pytest.mark.parametrize("answer", [UNKNOWN, {"id": 42, "subject": "old"}])
 async def test_update_that_is_possibly_done_gives_the_call_for_the_comment(answer):
     server = FakeServer(**{UPDATE: answer})
-    text = await server.run(
-        update_work_package, _update(subject="new", comment=COMMENT_TEXT)
+    text = await failure(
+        server.run(update_work_package, _update(subject="new", comment=COMMENT_TEXT))
     )
     assert server.writes == [UPDATE]
     assert "The comment was not added" in text
@@ -577,8 +594,8 @@ async def test_update_that_is_possibly_done_gives_the_call_for_the_comment(answe
 )
 async def test_failed_comment_keeps_the_update_and_gives_the_exact_call(error):
     server = FakeServer(**{COMMENT: error})
-    text = await server.run(
-        update_work_package, _update(subject="new", comment=COMMENT_TEXT)
+    text = await failure(
+        server.run(update_work_package, _update(subject="new", comment=COMMENT_TEXT))
     )
     first_line = text.splitlines()[0]
     assert "Work package #42 was updated" in first_line
@@ -592,9 +609,12 @@ async def test_failed_comment_keeps_the_update_and_gives_the_exact_call(error):
 
 async def test_comment_that_was_stored_differently_is_not_offered_again():
     server = FakeServer(**{COMMENT: {"id": 900, "comment": {"raw": "Do"}}})
-    text = await server.run(update_work_package, _update(subject="new", comment="Done"))
+    text = await failure(
+        server.run(update_work_package, _update(subject="new", comment="Done"))
+    )
     assert "Comment #900 was created" in text
     assert _calls(text, "add_work_package_comment") == []
+    assert "call update_activity with activity_id=900" in text
 
 
 async def test_null_comment_posts_nothing():
@@ -605,7 +625,7 @@ async def test_null_comment_posts_nothing():
 
 async def test_comment_alone_is_refused_with_the_tool_to_use():
     server = FakeServer()
-    text = await server.run(update_work_package, _update(comment="Done"))
+    text = await failure(server.run(update_work_package, _update(comment="Done")))
     assert server.requests == []
     assert "add_work_package_comment" in text
 

@@ -4,9 +4,10 @@ import re as _re
 from datetime import timedelta
 from typing import Any
 
+from fastmcp.exceptions import ToolError
 from pydantic import TypeAdapter
 
-from src.client import REQUESTED_WAIT, UnconfirmedWriteError, ValueNotStoredError
+from src.client import REQUESTED_WAIT
 from src.time_limit import SETTING
 from src.utils.hal import activity_author, link_target
 
@@ -17,8 +18,6 @@ __all__ = [
     "comments_by_age",
     "due_date_of",
     "duration_hours",
-    "format_error",
-    "format_failure",
     "format_incomplete",
     "format_news_detail",
     "format_news_list",
@@ -559,18 +558,6 @@ def format_work_package_detail(
     return text
 
 
-def format_error(error_message: str) -> str:
-    """Format error message consistently.
-
-    Args:
-        error_message: Error message string
-
-    Returns:
-        Formatted error string with ❌ prefix
-    """
-    return f"❌ Error: {error_message}"
-
-
 def format_success(message: str) -> str:
     """Format success message consistently.
 
@@ -595,9 +582,7 @@ def format_notes(resource: dict) -> str:
     return "".join(f"\n⚠️ {note}" for note in resource.get("_notes", []))
 
 
-def validate_pagination(
-    offset: int, page_size: int, details: bool = False
-) -> str | None:
+def validate_pagination(offset: int, page_size: int, details: bool = False) -> None:
     """Validate the row-offset pagination args shared by paged tools.
 
     ``offset`` is a starting *row* index and must be non-negative AND a multiple
@@ -607,23 +592,22 @@ def validate_pagination(
     row range in the footer. Rejecting it up front keeps the row-offset contract
     truthful and gives the caller a corrective message.
 
-    Returns a formatted error string when invalid, or ``None`` when the args are
-    acceptable.
+    Raises:
+        ToolError: If an argument is not valid
     """
     if page_size < 1 or page_size > 100:
-        return format_error("page_size must be between 1 and 100")
+        raise ToolError("page_size must be between 1 and 100")
     if details and page_size > _MAX_DETAIL_ROWS:
-        return format_error(
+        raise ToolError(
             f"With details=true, page_size must be at most {_MAX_DETAIL_ROWS}"
         )
     if offset < 0:
-        return format_error("offset must be >= 0")
+        raise ToolError("offset must be >= 0")
     if offset % page_size != 0:
-        return format_error(
+        raise ToolError(
             f"offset must be a multiple of page_size ({page_size}); got {offset}. "
             f"Page with offset=0, {page_size}, {2 * page_size}, …"
         )
-    return None
 
 
 def format_page_footer(offset: int, page_size: int, shown: int, total: int) -> str:
@@ -787,24 +771,3 @@ def format_wiki_page_detail(page: dict) -> str:
     if content_raw:
         text += f"\n---\n{content_raw}\n"
     return text
-
-
-def format_failure(action: str, error: Exception) -> str:
-    """Format the exception of a write tool.
-
-    A ValueNotStoredError says that the write happened, so it gets no
-    "Failed to ..." prefix, which would invite a retry. An UnconfirmedWriteError
-    says that the write possibly happened, so it does not get that prefix either.
-
-    Args:
-        action: What the tool tried to do, e.g. "assign work package"
-        error: The exception that the client raised
-
-    Returns:
-        str: Formatted error message
-    """
-    if isinstance(error, ValueNotStoredError):
-        return format_error(str(error))
-    if isinstance(error, UnconfirmedWriteError):
-        return format_error(f"Tried to {action}. {error}")
-    return format_error(f"Failed to {action}: {error!s}")

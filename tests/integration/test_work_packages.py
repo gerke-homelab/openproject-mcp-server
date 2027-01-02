@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import pytest
 import pytest_asyncio
+from fastmcp.exceptions import ToolError
 
 from src.client import OpenProjectClient, ValueNotStoredError, _verify_stored
 from src.tools.hierarchy import list_work_package_children
@@ -286,8 +287,11 @@ async def test_null_for_derived_parent_dates_is_reported_and_other_changes_are_s
         assert parent["scheduleManually"] is False
         assert (parent["startDate"], parent["dueDate"]) == ("2026-03-02", "2026-03-06")
 
-        with patch("src.tools.work_packages.get_client", return_value=client):
-            text = await update_work_package(
+        with (
+            patch("src.tools.work_packages.get_client", return_value=client),
+            pytest.raises(ToolError) as caught,
+        ):
+            await update_work_package(
                 UpdateWorkPackageInput(
                     work_package_id=fresh_wp,
                     start_date=None,
@@ -295,7 +299,7 @@ async def test_null_for_derived_parent_dates_is_reported_and_other_changes_are_s
                     description="saved",
                 )
             )
-        assert "updated successfully" not in text
+        text = str(caught.value)
         assert f"#{fresh_wp}" in text
         assert "startDate: asked for nothing, stored '2026-03-02'" in text
         assert "dueDate: asked for nothing, stored '2026-03-06'" in text
@@ -942,20 +946,27 @@ async def create_with(client: OpenProjectClient, project_id: int, wp_type_id: in
     """Run create_work_package with extra fields; delete each new work package."""
     made: list[int] = []
 
-    async def create(**fields) -> tuple[int, str]:
-        with patch("src.tools.work_packages.get_client", return_value=client):
-            text = await create_work_package(
-                CreateWorkPackageInput(
-                    project_id=project_id,
-                    subject="integration-test-combined",
-                    type_id=wp_type_id,
-                    **fields,
+    async def create(*, fails: bool = False, **fields) -> tuple[int, str]:
+        error = None
+        try:
+            with patch("src.tools.work_packages.get_client", return_value=client):
+                text = await create_work_package(
+                    CreateWorkPackageInput(
+                        project_id=project_id,
+                        subject="integration-test-combined",
+                        type_id=wp_type_id,
+                        **fields,
+                    )
                 )
-            )
+        except ToolError as e:
+            error, text = e, str(e)
         found = re.search(r"Work package #(\d+) (?:was )?created", text)
         wp_id = int(found[1]) if found else 0
         if wp_id:
             made.append(wp_id)
+        if error and not fails:
+            raise error
+        assert fails is bool(error), text
         return wp_id, text
 
     yield create
@@ -997,7 +1008,6 @@ async def test_create_stores_the_parent_and_each_relation_direction(
         relations=[{"type": w, "to_id": i} for w, i in others.items()],
     )
 
-    assert "❌" not in text
     assert f"**Parent**: #{parent_id}" in text
     stored = await client.get_work_package(wp_id)
     assert stored["_links"]["parent"]["href"].endswith(f"/{parent_id}")
@@ -1022,6 +1032,7 @@ async def test_create_keeps_the_work_package_when_a_relation_is_refused(
     parent_id, _ = await create_with(parent_id=grandparent_id)
     other_id, _ = await create_with()
     wp_id, text = await create_with(
+        fails=True,
         parent_id=parent_id,
         relations=[
             {"type": "follows", "to_id": grandparent_id},
@@ -1046,7 +1057,6 @@ async def test_create_shows_the_dates_that_a_relation_moved(
     assert f"**Start Date**: {stored['startDate']}\n" in text
     assert f"**Due Date**: {stored['dueDate']}\n" in text
     assert "2027-02-01 to 2027-02-03 became" in text
-    assert "❌" not in text
 
     _, text = await create_with(
         **dates, relations=[{"type": "precedes", "to_id": other_id}]
@@ -1057,10 +1067,11 @@ async def test_create_shows_the_dates_that_a_relation_moved(
 async def test_create_names_only_the_unknown_relation_target(create_with) -> None:
     other_id, _ = await create_with()
     wp_id, text = await create_with(
+        fails=True,
         relations=[
             {"type": "blocks", "to_id": other_id},
             {"type": "blocks", "to_id": 999999999},
-        ]
+        ],
     )
     assert wp_id == 0
     assert "#999999999" in text
@@ -1075,7 +1086,7 @@ async def test_create_names_only_the_unknown_relation_target(create_with) -> Non
     ],
 )
 async def test_create_with_an_unknown_link_creates_nothing(create_with, fields) -> None:
-    wp_id, text = await create_with(**fields)
+    wp_id, text = await create_with(fails=True, **fields)
     assert wp_id == 0
     assert "Failed to create work package" in text
 
@@ -1100,13 +1111,15 @@ async def test_update_stores_the_change_and_the_comment(
 async def test_refused_update_posts_no_comment(
     client: OpenProjectClient, fresh_wp: int
 ) -> None:
-    with patch("src.tools.work_packages.get_client", return_value=client):
-        text = await update_work_package(
+    with (
+        patch("src.tools.work_packages.get_client", return_value=client),
+        pytest.raises(ToolError, match="The comment was not added"),
+    ):
+        await update_work_package(
             UpdateWorkPackageInput(
                 work_package_id=fresh_wp, status_id=999999, comment="Done"
             )
         )
-    assert "The comment was not added" in text
     activities = await client.get_work_package_activities(fresh_wp)
     comments = [a.get("comment", {}).get("raw") for a in extract_elements(activities)]
     assert "Done" not in comments

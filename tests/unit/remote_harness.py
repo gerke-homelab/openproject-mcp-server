@@ -237,9 +237,13 @@ class Login(OAuth):
         return str(tokens.access_token)
 
 
-async def ask(client: Client, tool: str, arguments: dict | None = None) -> str:
+async def ask(
+    client: Client, tool: str, arguments: dict | None = None, *, fails: bool = False
+) -> str:
     result = await client.call_tool(tool, arguments or {}, raise_on_error=False)
-    return str(result.content[0].text)
+    text = str(result.content[0].text)
+    assert result.is_error is fails, text
+    return text
 
 
 async def whoami(client: Client) -> str:

@@ -5,6 +5,7 @@ import re
 from unittest.mock import patch
 
 import pytest
+from tool_failure import failure
 
 from src.client import OpenProjectClient, ValueNotStoredError
 from src.tools.hierarchy import remove_work_package_parent, set_work_package_parent
@@ -289,7 +290,7 @@ async def test_single_field_tools_say_that_the_write_happened(tool, arguments, l
     )
     module = importlib.import_module(tool.__module__)
     with patch.object(module, "get_client", return_value=client):
-        text = await tool(*arguments)
+        text = await failure(tool(*arguments))
     assert "Work package #42 was updated" in text
     assert "Do not repeat the call" in text
     assert "Failed to" not in text
@@ -303,7 +304,7 @@ async def test_comment_tools_report_a_text_that_was_not_stored(tool, outcome):
     client, _ = _client(stored={"comment": {"raw": "old"}})
     module = importlib.import_module(tool.__module__)
     with patch.object(module, "get_client", return_value=client):
-        text = await tool(42, "new")
+        text = await failure(tool(42, "new"))
     assert f"Comment #42 was {outcome}" in text
     assert "comment: asked for 'new', stored 'old'" in text
     assert "Failed to" not in text
@@ -326,7 +327,7 @@ async def test_added_comment_is_proven_without_repeating_its_text(internal, visi
 async def test_internal_comment_that_is_stored_as_public_is_reported(stored):
     client, _ = _client(stored=stored)
     with patch("src.tools.work_packages.get_client", return_value=client):
-        text = await add_work_package_comment(5, "Private", internal=True)
+        text = await failure(add_work_package_comment(5, "Private", internal=True))
     assert "Comment #42 was created" in text
     assert "internal: asked for True, stored" in text
     assert "Failed to" not in text

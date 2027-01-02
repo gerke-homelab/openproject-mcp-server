@@ -11,6 +11,7 @@ zero results for any result set with more than one page.
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from fastmcp.exceptions import ToolError
 
 from src.client import OpenProjectClient, _offset_to_page
 from src.utils.formatting import validate_pagination
@@ -56,21 +57,19 @@ def test_validate_pagination_accepts_page_boundaries(offset):
 
 @pytest.mark.parametrize("offset", [1, 5, 19, 21])
 def test_validate_pagination_rejects_non_multiple_offset(offset):
-    err = validate_pagination(offset, 20)
-    assert err is not None
-    assert "multiple of page_size" in err
-    assert err.startswith("❌")
+    with pytest.raises(ToolError, match="multiple of page_size"):
+        validate_pagination(offset, 20)
 
 
 def test_validate_pagination_rejects_negative_offset():
-    err = validate_pagination(-1, 20)
-    assert err is not None and "offset must be >= 0" in err
+    with pytest.raises(ToolError, match="offset must be >= 0"):
+        validate_pagination(-1, 20)
 
 
 @pytest.mark.parametrize("page_size", [0, -1, 101])
 def test_validate_pagination_rejects_bad_page_size(page_size):
-    err = validate_pagination(0, page_size)
-    assert err is not None and "page_size must be between 1 and 100" in err
+    with pytest.raises(ToolError, match="page_size must be between 1 and 100"):
+        validate_pagination(0, page_size)
 
 
 @pytest.mark.asyncio

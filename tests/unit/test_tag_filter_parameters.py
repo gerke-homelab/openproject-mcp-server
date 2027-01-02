@@ -36,6 +36,7 @@ async def main():
     import src.tools.work_packages as module
     module.get_client = NoClient
     answers = {}
+    failed = []
     async with Client(mcp) as client:
         tools = {t.name: t for t in await client.list_tools()}
         offered = json.dumps(
@@ -47,11 +48,14 @@ async def main():
                     name, {"input": fields}, raise_on_error=False
                 )
                 answers[field] = result.content[0].text
+                if result.is_error:
+                    failed.append(field)
     print(json.dumps({
         "active": sorted(tools),
         "allowed": sorted(n for n, t in all_tools().items() if allows_tool(t.tags)),
         "offered": [f for f in CALLS if f'"{f}": ' in offered],
         "answers": answers,
+        "failed": failed,
     }))
 
 asyncio.run(main())
@@ -98,6 +102,7 @@ def test_parameter_exists_only_if_its_own_tool_is_active(filters, offered):
     result = _probe(**filters)
     assert result["allowed"] == result["active"]
     assert result["offered"] == offered
+    assert result["failed"] == list(result["answers"])
     for field, answer in result["answers"].items():
         if field in offered:
             assert "reached the client" in answer

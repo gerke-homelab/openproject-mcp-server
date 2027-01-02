@@ -13,6 +13,7 @@ import sys
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from tool_failure import failure
 
 # Add project root to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -297,8 +298,7 @@ async def test_tools_with_mocks():
         mock_client.get_news = AsyncMock(side_effect=Exception("API Error"))
         mock_get_client.return_value = mock_client
 
-        result = await list_news()
-        assert "❌" in result
+        result = await failure(list_news())
         assert "Failed" in result or "Error" in result
 
 
@@ -309,6 +309,6 @@ async def test_list_news_rejects_non_multiple_offset():
     with patch("src.tools.news.get_client") as mock_get_client:
         mock_client = AsyncMock()
         mock_get_client.return_value = mock_client
-        result = await list_news(offset=1, page_size=20)
+        result = await failure(list_news(offset=1, page_size=20))
         assert "multiple of page_size" in result
         mock_client.get_news.assert_not_called()

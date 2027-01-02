@@ -2,14 +2,13 @@
 
 from datetime import date
 
+from fastmcp.exceptions import ToolError
 from pydantic import Field, field_validator, model_validator
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
 from src.utils.formatting import (
-    format_error,
-    format_failure,
     format_incomplete,
     format_notes,
     format_page_footer,
@@ -17,6 +16,7 @@ from src.utils.formatting import (
     validate_pagination,
 )
 from src.utils.hal import link_target
+from src.utils.tool_errors import describe_failure, tool_errors
 
 
 class CreateUserInput(ToolInput):
@@ -113,9 +113,8 @@ async def list_users(
     Returns:
         List of users with their details
     """
-    try:
-        if err := validate_pagination(offset, page_size):
-            return err
+    with tool_errors("list users"):
+        validate_pagination(offset, page_size)
 
         client = get_client()
 
@@ -154,9 +153,6 @@ async def list_users(
 
         return text
 
-    except Exception as e:
-        return format_error(f"Failed to list users: {e!s}")
-
 
 @tracked_tool(tags={"read", "users", "users-read", "get_user"})
 async def get_user(user_id: int) -> str:
@@ -168,7 +164,7 @@ async def get_user(user_id: int) -> str:
     Returns:
         Detailed user information
     """
-    try:
+    with tool_errors("get user"):
         client = get_client()
         user = await client.get_user(user_id)
 
@@ -186,9 +182,6 @@ async def get_user(user_id: int) -> str:
 
         return text
 
-    except Exception as e:
-        return format_error(f"Failed to get user: {e!s}")
-
 
 @tracked_tool(tags={"read", "roles", "roles-read", "list_roles"})
 async def list_roles() -> str:
@@ -197,7 +190,7 @@ async def list_roles() -> str:
     Returns:
         List of roles with their permissions
     """
-    try:
+    with tool_errors("list roles"):
         client = get_client()
 
         result = await client.get_roles()
@@ -214,9 +207,6 @@ async def list_roles() -> str:
 
         return text
 
-    except Exception as e:
-        return format_error(f"Failed to list roles: {e!s}")
-
 
 @tracked_tool(tags={"read", "roles", "roles-read", "get_role"})
 async def get_role(role_id: int) -> str:
@@ -228,7 +218,7 @@ async def get_role(role_id: int) -> str:
     Returns:
         Detailed role information including permissions
     """
-    try:
+    with tool_errors("get role"):
         client = get_client()
         role = await client.get_role(role_id)
 
@@ -247,9 +237,6 @@ async def get_role(role_id: int) -> str:
 
         return text
 
-    except Exception as e:
-        return format_error(f"Failed to get role: {e!s}")
-
 
 @tracked_tool(tags={"read", "memberships", "memberships-read", "list_project_members"})
 async def list_project_members(project_id: int) -> str:
@@ -261,7 +248,7 @@ async def list_project_members(project_id: int) -> str:
     Returns:
         List of project members with their roles
     """
-    try:
+    with tool_errors("list project members"):
         client = get_client()
 
         result = await client.get_memberships(project_id=project_id)
@@ -294,9 +281,6 @@ async def list_project_members(project_id: int) -> str:
 
         return text
 
-    except Exception as e:
-        return format_error(f"Failed to list project members: {e!s}")
-
 
 @tracked_tool(tags={"read", "memberships", "memberships-read", "list_user_projects"})
 async def list_user_projects(user_id: int) -> str:
@@ -308,7 +292,7 @@ async def list_user_projects(user_id: int) -> str:
     Returns:
         List of projects the user belongs to
     """
-    try:
+    with tool_errors("list user projects"):
         client = get_client()
 
         result = await client.get_memberships(user_id=user_id)
@@ -334,9 +318,6 @@ async def list_user_projects(user_id: int) -> str:
 
         return text
 
-    except Exception as e:
-        return format_error(f"Failed to list user projects: {e!s}")
-
 
 @tracked_tool(tags={"read", "principals", "principals-read", "list_principals"})
 async def list_principals(
@@ -355,9 +336,8 @@ async def list_principals(
     Returns:
         List of principals with their type, ID, and name
     """
-    try:
-        if err := validate_pagination(offset, page_size):
-            return err
+    with tool_errors("list principals"):
+        validate_pagination(offset, page_size)
 
         client = get_client()
         result = await client.get_principals(
@@ -377,9 +357,6 @@ async def list_principals(
         text += footer
 
         return text
-
-    except Exception as e:
-        return format_error(f"Failed to list principals: {e!s}")
 
 
 @tracked_tool(tags={"write", "users", "users-write", "admin", "create_user"})
@@ -422,8 +399,8 @@ async def create_user(input: CreateUserInput) -> str:
 
     except Exception as e:
         if str(e).startswith("API Error 403"):
-            return format_error("create_user requires administrator privileges.")
-        return format_failure("create user", e)
+            raise ToolError("create_user requires administrator privileges.") from e
+        raise ToolError(describe_failure("create user", e)) from e
 
 
 @tracked_tool(tags={"write", "users", "users-write", "admin", "update_user"})
@@ -463,8 +440,8 @@ async def update_user(input: UpdateUserInput) -> str:
 
     except Exception as e:
         if str(e).startswith("API Error 403"):
-            return format_error("update_user requires administrator privileges.")
-        return format_failure(f"update user #{input.user_id}", e)
+            raise ToolError("update_user requires administrator privileges.") from e
+        raise ToolError(describe_failure(f"update user #{input.user_id}", e)) from e
 
 
 def _format_reminder_pause(prefs: dict) -> str:
@@ -484,7 +461,7 @@ async def get_my_preferences() -> str:
     Returns:
         Current preferences including timezone, reminder settings, and UI options
     """
-    try:
+    with tool_errors("get preferences"):
         client = get_client()
         prefs = await client.get_my_preferences()
 
@@ -504,9 +481,6 @@ async def get_my_preferences() -> str:
                 text += f"**Daily reminders**: Enabled at {', '.join(times) if times else 'default time'}\n"
         return text
 
-    except Exception as e:
-        return format_error(f"Failed to get preferences: {e!s}")
-
 
 @tracked_tool(
     tags={"write", "preferences", "preferences-write", "update_my_preferences"}
@@ -522,7 +496,7 @@ async def update_my_preferences(input: UpdateMyPreferencesInput) -> str:
     Returns:
         Success message with the updated preferences
     """
-    try:
+    with tool_errors("update preferences"):
         client = get_client()
         data: dict = {}
         if input.time_zone is not None:
@@ -540,7 +514,7 @@ async def update_my_preferences(input: UpdateMyPreferencesInput) -> str:
                 data["pauseReminders"]["lastDay"] = pause.last_day.isoformat()
 
         if not data:
-            return format_error("No fields provided to update")
+            raise ToolError("No fields provided to update")
 
         prefs = await client.update_my_preferences(data)
         text = format_success("Preferences updated.\n\n")
@@ -548,6 +522,3 @@ async def update_my_preferences(input: UpdateMyPreferencesInput) -> str:
             text += f"**Time Zone**: {prefs['timeZone']}\n"
         text += _format_reminder_pause(prefs)
         return text
-
-    except Exception as e:
-        return format_failure("update preferences", e)

@@ -6,7 +6,7 @@ They are distinct from work package types. All endpoints are read-only in v3.
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
-from src.utils.formatting import format_error
+from src.utils.tool_errors import tool_errors
 
 
 @tracked_tool(tags={"read", "categories", "categories-read", "list_categories"})
@@ -22,7 +22,7 @@ async def list_categories(project_id: int) -> str:
     Returns:
         List of categories for the project
     """
-    try:
+    with tool_errors(f"list categories for project #{project_id}"):
         client = get_client()
         result = await client.get_project_categories(project_id)
         categories = result.get("_embedded", {}).get("elements", [])
@@ -38,11 +38,6 @@ async def list_categories(project_id: int) -> str:
             text += f"- **{c.get('name', 'Unnamed')}** (ID: {c.get('id', 'N/A')})\n"
         return text
 
-    except Exception as e:
-        return format_error(
-            f"Failed to list categories for project #{project_id}: {e!s}"
-        )
-
 
 @tracked_tool(tags={"read", "categories", "categories-read", "get_category"})
 async def get_category(category_id: int) -> str:
@@ -54,7 +49,7 @@ async def get_category(category_id: int) -> str:
     Returns:
         Category name and project association
     """
-    try:
+    with tool_errors(f"get category #{category_id}"):
         client = get_client()
         c = await client.get_category(category_id)
 
@@ -64,6 +59,3 @@ async def get_category(category_id: int) -> str:
         if project:
             text += f"**Project**: {project}\n"
         return text
-
-    except Exception as e:
-        return format_error(f"Failed to get category #{category_id}: {e!s}")

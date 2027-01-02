@@ -3,6 +3,7 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from tool_failure import failure
 
 
 def _mock_client(responses: dict) -> MagicMock:
@@ -160,8 +161,8 @@ async def test_value_that_the_api_ignores_is_refused_before_the_write(fields):
     mock = _mock_client({})
     with patch("src.tools.queries.get_client", return_value=mock):
         for text in (
-            await create_query(name="q", **fields),
-            await update_query(query_id=9, name="q", **fields),
+            await failure(create_query(name="q", **fields)),
+            await failure(update_query(query_id=9, name="q", **fields)),
         ):
             assert "Nothing was written" in text
             assert next(iter(fields)) in text

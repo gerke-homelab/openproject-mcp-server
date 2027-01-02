@@ -5,18 +5,18 @@ File storages before file links can be used. These tools surface what's
 configured and allow linking/unlinking files on work packages.
 """
 
+from fastmcp.exceptions import ToolError
 from pydantic import Field
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
 from src.utils.formatting import (
-    format_error,
-    format_failure,
     format_incomplete,
     format_notes,
     format_success,
 )
+from src.utils.tool_errors import describe_failure, tool_errors
 
 
 class FileToLink(ToolInput):
@@ -57,7 +57,7 @@ async def list_storages() -> str:
     Returns:
         List of storages with their IDs, names, and types
     """
-    try:
+    with tool_errors("list storages"):
         client = get_client()
         result = await client.get_storages()
         storages = result.get("_embedded", {}).get("elements", [])
@@ -74,9 +74,6 @@ async def list_storages() -> str:
             text += f"- **{s.get('name', 'Unnamed')}** (ID: {s.get('id', 'N/A')}, type: {stype})\n"
         return text
 
-    except Exception as e:
-        return format_error(f"Failed to list storages: {e!s}")
-
 
 @tracked_tool(tags={"read", "storages", "storages-read", "get_storage"})
 async def get_storage(storage_id: int) -> str:
@@ -88,7 +85,7 @@ async def get_storage(storage_id: int) -> str:
     Returns:
         Storage name, type, and configuration details
     """
-    try:
+    with tool_errors(f"get storage #{storage_id}"):
         client = get_client()
         s = await client.get_storage(storage_id)
 
@@ -99,9 +96,6 @@ async def get_storage(storage_id: int) -> str:
         if s.get("createdAt"):
             text += f"**Created**: {s['createdAt']}\n"
         return text
-
-    except Exception as e:
-        return format_error(f"Failed to get storage #{storage_id}: {e!s}")
 
 
 @tracked_tool(tags={"read", "storages", "storages-read", "list_project_storages"})
@@ -114,7 +108,7 @@ async def list_project_storages(project_id: int | None = None) -> str:
     Returns:
         List of project-storage links
     """
-    try:
+    with tool_errors("list project storages"):
         client = get_client()
         result = await client.get_project_storages(project_id)
         links = result.get("_embedded", {}).get("elements", [])
@@ -129,9 +123,6 @@ async def list_project_storages(project_id: int | None = None) -> str:
             storage = lnklinks.get("storage", {}).get("title", "Unknown")
             text += f"- {project} ↔ {storage} (ID: {lnk.get('id', 'N/A')})\n"
         return text
-
-    except Exception as e:
-        return format_error(f"Failed to list project storages: {e!s}")
 
 
 @tracked_tool(
@@ -151,7 +142,7 @@ async def list_work_package_file_links(work_package_id: int) -> str:
     Returns:
         List of file links with names, types, and storage info
     """
-    try:
+    with tool_errors(f"list file links for WP #{work_package_id}"):
         client = get_client()
         result = await client.get_work_package_file_links(work_package_id)
         links = result.get("_embedded", {}).get("elements", [])
@@ -172,11 +163,6 @@ async def list_work_package_file_links(work_package_id: int) -> str:
 
         return text
 
-    except Exception as e:
-        return format_error(
-            f"Failed to list file links for WP #{work_package_id}: {e!s}"
-        )
-
 
 @tracked_tool(tags={"read", "file-links", "file-links-read", "get_file_link"})
 async def get_file_link(file_link_id: int) -> str:
@@ -188,7 +174,7 @@ async def get_file_link(file_link_id: int) -> str:
     Returns:
         File link details including name, type, and storage
     """
-    try:
+    with tool_errors(f"get file link #{file_link_id}"):
         client = get_client()
         lnk = await client.get_file_link(file_link_id)
 
@@ -203,9 +189,6 @@ async def get_file_link(file_link_id: int) -> str:
         if storage:
             text += f"**Storage**: {storage}\n"
         return text
-
-    except Exception as e:
-        return format_error(f"Failed to get file link #{file_link_id}: {e!s}")
 
 
 @tracked_tool(tags={"write", "file-links", "file-links-write", "create_file_links"})
@@ -243,11 +226,11 @@ async def create_file_links(input: CreateFileLinksInput) -> str:
 
     except Exception as e:
         if str(e).startswith("API Error 404"):
-            return format_error(
+            raise ToolError(
                 "Storage or work package not found. Verify the storage is linked "
                 "to the project (see list_project_storages)."
-            )
-        return format_failure("create file links", e)
+            ) from e
+        raise ToolError(describe_failure("create file links", e)) from e
 
 
 @tracked_tool(tags={"write", "file-links", "file-links-write", "delete_file_link"})
@@ -261,12 +244,9 @@ async def delete_file_link(file_link_id: int) -> str:
         file_link_id: The file link ID to delete
 
     Returns:
-        Success or error message
+        Success message
     """
-    try:
+    with tool_errors(f"delete file link #{file_link_id}"):
         client = get_client()
         await client.delete_file_link(file_link_id)
         return format_success(f"File link #{file_link_id} deleted.")
-
-    except Exception as e:
-        return format_failure(f"delete file link #{file_link_id}", e)

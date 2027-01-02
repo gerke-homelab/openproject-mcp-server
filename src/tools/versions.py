@@ -6,8 +6,9 @@ from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
 from src.utils.dates import IsoDate
-from src.utils.formatting import format_error, format_failure, format_success
+from src.utils.formatting import format_success
 from src.utils.hal import link_target
+from src.utils.tool_errors import tool_errors
 
 
 class UpdateVersionInput(ToolInput):
@@ -42,7 +43,7 @@ async def list_versions(project_id: int) -> str:
     Returns:
         List of versions with their details
     """
-    try:
+    with tool_errors("list versions"):
         client = get_client()
 
         result = await client.get_versions(project_id)
@@ -73,9 +74,6 @@ async def list_versions(project_id: int) -> str:
 
         return text
 
-    except Exception as e:
-        return format_error(f"Failed to list versions: {e!s}")
-
 
 @tracked_tool(tags={"write", "versions", "versions-write", "create_version"})
 async def create_version(input: CreateVersionInput) -> str:
@@ -96,7 +94,7 @@ async def create_version(input: CreateVersionInput) -> str:
             "status": "open"
         }
     """
-    try:
+    with tool_errors("create version"):
         client = get_client()
 
         data = {
@@ -130,9 +128,6 @@ async def create_version(input: CreateVersionInput) -> str:
 
         return text
 
-    except Exception as e:
-        return format_failure("create version", e)
-
 
 @tracked_tool(tags={"write", "versions", "versions-write", "update_version"})
 async def update_version(input: UpdateVersionInput) -> str:
@@ -147,7 +142,7 @@ async def update_version(input: UpdateVersionInput) -> str:
     Returns:
         Success message with updated version details
     """
-    try:
+    with tool_errors("update version"):
         client = get_client()
 
         data: dict = {}
@@ -174,9 +169,6 @@ async def update_version(input: UpdateVersionInput) -> str:
             text += f"**End Date**: {result['endDate']}\n"
         return text
 
-    except Exception as e:
-        return format_failure("update version", e)
-
 
 @tracked_tool(tags={"write", "versions", "versions-write", "delete_version"})
 async def delete_version(version_id: int) -> str:
@@ -189,11 +181,9 @@ async def delete_version(version_id: int) -> str:
         version_id: The version ID to delete
 
     Returns:
-        Success or error message
+        Success message
     """
-    try:
+    with tool_errors(f"delete version #{version_id}"):
         client = get_client()
         await client.delete_version(version_id)
         return format_success(f"Version #{version_id} deleted successfully.")
-    except Exception as e:
-        return format_failure(f"delete version #{version_id}", e)

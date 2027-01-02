@@ -224,6 +224,21 @@ def call_tool(
     return call
 
 
+@pytest.fixture
+def call_refused_tool(
+    call_tool: Callable[..., Awaitable[str]],
+) -> Callable[..., Awaitable[str]]:
+    """Return a function that calls a tool that must fail, and gives the message."""
+    from fastmcp.exceptions import ToolError
+
+    async def call(tool: str, **arguments: Any) -> str:
+        with pytest.raises(ToolError) as caught:
+            await call_tool(tool, **arguments)
+        return str(caught.value)
+
+    return call
+
+
 # ---------------------------------------------------------------------------
 # Helpers available to all test modules
 # ---------------------------------------------------------------------------

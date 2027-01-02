@@ -2,7 +2,8 @@
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
-from src.utils.formatting import format_error, format_page_footer, validate_pagination
+from src.utils.formatting import format_page_footer, validate_pagination
+from src.utils.tool_errors import tool_errors
 
 
 @tracked_tool(tags={"read", "groups", "groups-read", "list_groups"})
@@ -16,9 +17,8 @@ async def list_groups(offset: int = 0, page_size: int = 20) -> str:
     Returns:
         List of groups with IDs and names
     """
-    try:
-        if err := validate_pagination(offset, page_size):
-            return err
+    with tool_errors("list groups"):
+        validate_pagination(offset, page_size)
 
         client = get_client()
         result = await client.get_groups(offset=offset, page_size=page_size)
@@ -37,8 +37,6 @@ async def list_groups(offset: int = 0, page_size: int = 20) -> str:
         text += footer
 
         return text
-    except Exception as e:
-        return format_error(f"Failed to list groups: {e!s}")
 
 
 @tracked_tool(tags={"read", "groups", "groups-read", "get_group"})
@@ -51,7 +49,7 @@ async def get_group(group_id: int) -> str:
     Returns:
         Group details including name and metadata
     """
-    try:
+    with tool_errors("get group"):
         client = get_client()
         group = await client.get_group(group_id)
 
@@ -67,5 +65,3 @@ async def get_group(group_id: int) -> str:
                 text += f"- {m.get('name', 'Unknown')} (ID: {m.get('id', 'N/A')})\n"
 
         return text
-    except Exception as e:
-        return format_error(f"Failed to get group: {e!s}")

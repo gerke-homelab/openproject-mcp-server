@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from email import message_from_bytes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -235,6 +236,15 @@ class FakeIdentityProvider:
         return _json(body if self.omits_exchanged_scope else body | {"scope": scope})
 
 
+def _stored_file(headers: Any, raw: bytes) -> dict:
+    head = f"Content-Type: {headers['Content-Type']}\r\n\r\n".encode()
+    for part in message_from_bytes(head + raw).walk():
+        if name := part.get_filename():
+            content = part.get_payload(decode=True)
+            return {"id": 1, "fileName": name, "fileSize": len(content)}
+    raise ValueError("The upload has no file")
+
+
 class FakeOpenProject:
     """Answers every API path with the identity of the caller, and sets a cookie.
 
@@ -290,6 +300,8 @@ class FakeOpenProject:
             "instanceVersion": "17.7.2",
         }
         answer = self.resources[path](caller) if path in self.resources else user
+        if method == "POST" and path.endswith("/attachments"):
+            answer = _stored_file(headers, raw)
         cookie = {"Set-Cookie": f"login={caller}; Path=/"}
         return 200, {"Content-Type": "application/json"} | cookie, answer
 

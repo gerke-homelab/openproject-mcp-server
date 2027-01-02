@@ -76,7 +76,6 @@ async def test_type_ids_select_only_that_type(
 
     assert f"#{fresh_wp}:" in await ids_of(wp_type_id)
     other = await ids_of(other_type)
-    assert "❌" not in other
     assert f"#{fresh_wp}:" not in other
 
 
@@ -97,9 +96,9 @@ async def test_two_type_ids_select_both_types(
 
 
 async def test_unusable_type_ids_are_refused(
-    call_tool: CallTool, project_id: int
+    call_refused_tool: CallTool, project_id: int
 ) -> None:
-    result = await call_tool(
+    result = await call_refused_tool(
         "list_work_packages", project_id=project_id, type_ids="foo"
     )
     assert "type_ids must be a list of integers" in result
@@ -107,9 +106,9 @@ async def test_unusable_type_ids_are_refused(
 
 
 async def test_unknown_type_id_error_shows_the_filters_and_the_shape(
-    call_tool: CallTool, project_id: int
+    call_refused_tool: CallTool, project_id: int
 ) -> None:
-    result = await call_tool(
+    result = await call_refused_tool(
         "list_work_packages", project_id=project_id, type_ids=[999999999]
     )
     assert "Type filter has invalid values." in result
@@ -118,9 +117,9 @@ async def test_unknown_type_id_error_shows_the_filters_and_the_shape(
 
 
 async def test_two_refused_filters_show_the_filters_and_the_shape(
-    call_tool: CallTool, project_id: int
+    call_refused_tool: CallTool, project_id: int
 ) -> None:
-    result = await call_tool(
+    result = await call_refused_tool(
         "list_work_packages",
         project_id=project_id,
         type_ids=[999999999],
@@ -158,7 +157,6 @@ async def test_created_recently_counts_days_of_24_hours(
         page_size=100,
     )
 
-    assert "❌" not in result
     assert (f"#{fresh_wp}:" in result) is expected
 
 
@@ -220,7 +218,6 @@ async def test_after_date_is_inclusive_and_excludes_earlier_work(
 
     assert f"#{fresh_wp}:" in await after(day.isoformat())
     later = await after(next_day)
-    assert "❌" not in later
     assert f"#{fresh_wp}:" not in later
 
 

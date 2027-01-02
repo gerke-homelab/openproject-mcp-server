@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fake_api import FakeApi
 from pydantic import ValidationError
+from tool_failure import failure
 
 from src.client import OpenProjectClient, ValueNotStoredError
 from src.tools.attachments import UploadAttachmentInput, upload_attachment
@@ -300,7 +301,9 @@ async def test_stored_values_are_a_success(tool, arguments, answer, outcome):
 @pytest.mark.parametrize(("tool", "arguments", "answer", "outcome"), WRITES)
 async def test_each_lost_value_is_reported(tool, arguments, answer, outcome):
     for name in {*answer, *answer.get("_links", {})} - {"id", "_links"}:
-        text = await _run(tool, arguments, {"id": 42, **_without(answer, name)})
+        text = await failure(
+            _run(tool, arguments, {"id": 42, **_without(answer, name)})
+        )
         assert f"{outcome}, but OpenProject did not store every value" in text
         assert f"{name}: asked for" in text
         assert "✅" not in text
@@ -309,7 +312,7 @@ async def test_each_lost_value_is_reported(tool, arguments, answer, outcome):
 
 async def test_admin_flag_that_is_not_stored_is_reported():
     change = [UpdateUserInput(user_id=42, admin=True)]
-    text = await _run(update_user, change, {"id": 42, "admin": False})
+    text = await failure(_run(update_user, change, {"id": 42, "admin": False}))
     assert "User #42 was updated, but OpenProject did not store every value" in text
     assert "admin: asked for True, stored False" in text
 
@@ -393,8 +396,8 @@ async def test_new_user_without_an_admin_value_gets_no_note_about_it():
     ],
 )
 async def test_lost_value_of_user_403_is_not_a_missing_permission(tool, change):
-    text = await _run(
-        tool, [change], {"id": 403, **STORED_USER, "status": "registered"}
+    text = await failure(
+        _run(tool, [change], {"id": 403, **STORED_USER, "status": "registered"})
     )
     assert "User #403 was" in text
     assert "status: asked for 'active', stored 'registered'" in text
@@ -403,7 +406,7 @@ async def test_lost_value_of_user_403_is_not_a_missing_permission(tool, change):
 
 async def test_error_names_also_the_values_that_could_not_be_checked():
     change = [UpdateUserInput(user_id=42, status="locked", admin=False)]
-    text = await _run(update_user, change, {"id": 42, "status": "active"})
+    text = await failure(_run(update_user, change, {"id": 42, "status": "active"}))
     assert "status: asked for 'locked', stored 'active'" in text
     assert "admin could not be checked" in text
 
@@ -531,7 +534,9 @@ async def test_date_is_compared_as_a_day():
 
 async def test_hint_about_scheduling_is_only_for_work_packages():
     change = [UpdateVersionInput(version_id=42, start_date="2027-02-09")]
-    text = await _run(update_version, change, {"id": 42, "startDate": "2027-02-08"})
+    text = await failure(
+        _run(update_version, change, {"id": 42, "startDate": "2027-02-08"})
+    )
     assert "startDate: asked for '2027-02-09', stored '2027-02-08'" in text
     assert "scheduled" not in text
 
@@ -540,12 +545,14 @@ async def test_file_that_is_cut_is_reported():
     client = _client({})
     client._upload_request = AsyncMock(return_value={"id": 7, "fileSize": 3})
     with patch("src.tools.attachments.get_client", return_value=client):
-        text = await upload_attachment(
-            UploadAttachmentInput(
-                container_type="work_packages",
-                container_id=5,
-                file_content_base64="aGVsbG8=",
-                filename="a.txt",
+        text = await failure(
+            upload_attachment(
+                UploadAttachmentInput(
+                    container_type="work_packages",
+                    container_id=5,
+                    file_content_base64="aGVsbG8=",
+                    filename="a.txt",
+                )
             )
         )
     assert "Attachment #7 was uploaded, but OpenProject did not store every" in text
@@ -613,7 +620,7 @@ async def _set_roles(write, *stored):
 
 @pytest.mark.parametrize("write", [CREATE, UPDATE])
 async def test_role_that_is_missing_is_reported(write):
-    text = await _set_roles(write, 3, 5)
+    text = await failure(_set_roles(write, 3, 5))
     assert "but OpenProject did not store every value" in text
     assert "roles: asked for id 4, id 3, stored 'Title' (id 3), 'Title' (id 5)" in text
 
@@ -688,10 +695,12 @@ async def test_old_data_of_a_file_that_was_linked_already_is_a_note():
 
 
 async def test_file_that_was_not_linked_is_reported():
-    text = await _run(
-        create_file_links,
-        _links(FILE, {"originId": "404", "name": "new.txt"}),
-        _files_answer(STORED_FILE),
+    text = await failure(
+        _run(
+            create_file_links,
+            _links(FILE, {"originId": "404", "name": "new.txt"}),
+            _files_answer(STORED_FILE),
+        )
     )
     assert "id of file 404: asked for '404', stored nothing" in text
     assert "link only the files that are missing" in text
@@ -699,7 +708,7 @@ async def test_file_that_was_not_linked_is_reported():
 
 
 async def test_answer_without_the_files_is_not_a_failed_write():
-    text = await _run(create_file_links, _links(FILE), {"_type": "Collection"})
+    text = await failure(_run(create_file_links, _links(FILE), {"_type": "Collection"}))
     assert "The list of file links was saved, but OpenProject did not store" in text
     assert "id of file 5503: asked for '5503', stored nothing" in text
     assert "Failed to" not in text

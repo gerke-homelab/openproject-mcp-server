@@ -3,11 +3,10 @@
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.utils.formatting import (
-    format_error,
-    format_failure,
     format_incomplete,
     validate_pagination,
 )
+from src.utils.tool_errors import tool_errors
 
 
 @tracked_tool(
@@ -26,11 +25,10 @@ async def list_notifications(
     Returns:
         Formatted list of notifications with subject, reason, and linked resource
     """
-    try:
+    with tool_errors("list notifications"):
         import json
 
-        if err := validate_pagination(0, page_size):
-            return err
+        validate_pagination(0, page_size)
 
         client = get_client()
 
@@ -69,8 +67,6 @@ async def list_notifications(
         text += format_incomplete(result)
 
         return text
-    except Exception as e:
-        return format_error(f"Failed to list notifications: {e!s}")
 
 
 @tracked_tool(
@@ -88,14 +84,12 @@ async def mark_notification_read(notification_id: int) -> str:
         notification_id: The notification ID (from list_notifications)
 
     Returns:
-        Success or error message
+        Success message
     """
-    try:
+    with tool_errors("mark notification read"):
         client = get_client()
         await client.mark_notification_read(notification_id)
         return f"✅ Notification #{notification_id} marked as read."
-    except Exception as e:
-        return format_failure("mark notification read", e)
 
 
 @tracked_tool(
@@ -110,11 +104,9 @@ async def mark_all_notifications_read() -> str:
     """Mark all notifications as read for the current API user.
 
     Returns:
-        Success or error message
+        Success message
     """
-    try:
+    with tool_errors("mark all notifications read"):
         client = get_client()
         await client.mark_all_notifications_read()
         return "✅ All notifications marked as read."
-    except Exception as e:
-        return format_failure("mark all notifications read", e)

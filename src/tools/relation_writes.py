@@ -17,8 +17,9 @@ from src.client import (
     _require_lag_support,
 )
 from src.tools.tool_input import ToolInput
-from src.utils.formatting import RELATION_WORDS, format_failure
+from src.utils.formatting import RELATION_WORDS
 from src.utils.hal import embedded_resources
+from src.utils.tool_errors import describe_failure
 
 _API_TYPES = {words: api_type for api_type, words in RELATION_WORDS.items()}
 _OPPOSITES = {
@@ -152,8 +153,8 @@ async def _add_relations(
         except Exception as e:
             added.is_complete = False
             is_stopped = not isinstance(e, OpenProjectAPIError)
-            failure = format_failure(f"create relation '{statement}'", e)
-            lines.append(f"- {failure}\n  If it is missing, {call}")
+            failure = describe_failure(f"create relation '{statement}'", e)
+            lines.append(f"- ❌ {failure}\n  If it is missing, {call}")
             if relation.type == "follows" and isinstance(e, UnconfirmedWriteError):
                 lines.append(
                     f"  If it exists, it possibly moved the dates of #{wp_id}."
@@ -165,8 +166,7 @@ async def _add_relations(
         added.work_package = {**added.work_package, **ends.get(wp_id, {})}
         if not_stored:
             added.is_complete = False
-            failure = format_failure("create relation", not_stored)
-            lines.append(f"- {statement}: {failure}")
+            lines.append(f"- ❌ {statement}: {not_stored}")
             continue
         details = f"relation #{result.get('id')}"
         if result.get("lag"):

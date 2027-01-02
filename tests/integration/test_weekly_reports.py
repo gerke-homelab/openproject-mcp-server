@@ -98,7 +98,6 @@ async def test_report_borders_agree_with_the_server(
                 "to_date": last.isoformat(),
             },
         )
-        assert "❌" not in report
         return f"#{fresh_wp}]" in report
 
     week = datetime.timedelta(days=6)

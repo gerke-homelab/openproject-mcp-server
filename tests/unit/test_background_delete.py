@@ -4,6 +4,7 @@ import asyncio
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from tool_failure import failure
 
 from src.client import OpenProjectAPIError
 from src.tools.placeholder_users import delete_placeholder_user
@@ -87,6 +88,6 @@ async def test_a_refused_delete_is_not_read_again():
     client = AsyncMock()
     client.delete_project.side_effect = OpenProjectAPIError("API Error 403", "", 403)
     with patch("src.tools.projects.get_client", return_value=client):
-        text = await delete_project(5)
-    assert text.startswith("❌")
+        text = await failure(delete_project(5))
+    assert "Failed to delete project: API Error 403" in text
     client.get_project.assert_not_awaited()

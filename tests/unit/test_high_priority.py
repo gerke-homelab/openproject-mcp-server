@@ -4,6 +4,7 @@ import json
 from unittest.mock import AsyncMock
 
 import pytest
+from tool_failure import failure
 
 from src import server
 from src.tools.work_packages import list_high_priority_work_packages
@@ -70,8 +71,7 @@ async def test_points_to_priority_ids_when_no_priority_counts_as_high(
 ):
     _set_priorities(op_client, *priorities)
 
-    result = await list_high_priority_work_packages()
+    result = await failure(list_high_priority_work_packages())
 
-    assert result.startswith("❌")
     assert "list_work_packages with priority_ids" in result
     op_client.get_work_packages.assert_not_awaited()

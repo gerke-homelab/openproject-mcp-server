@@ -7,6 +7,7 @@ from urllib.parse import parse_qs
 
 import pytest
 from aiohttp import web
+from tool_failure import failure
 
 from src import server
 from src.client import OpenProjectAPIError, OpenProjectClient
@@ -267,7 +268,7 @@ async def test_page_over_the_limit_is_refused_before_any_request(api):
         list_work_packages(details=True, page_size=100),
         list_work_package_children(1, details=True, page_size=51),
     ):
-        text = await call
+        text = await failure(call)
         assert "With details=true, page_size must be at most 50" in text
     assert api.requests == []
 

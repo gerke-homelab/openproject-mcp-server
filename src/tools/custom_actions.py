@@ -1,8 +1,12 @@
 """Custom actions tools — workflow buttons defined by OpenProject admins."""
 
+from fastmcp.exceptions import ToolError
+
+from src.client import OpenProjectAPIError
 from src.server import get_client
 from src.tool_registry import tracked_tool
-from src.utils.formatting import format_error, format_failure, format_success
+from src.utils.formatting import format_success
+from src.utils.tool_errors import describe_failure, tool_errors
 
 
 @tracked_tool(
@@ -37,15 +41,14 @@ async def list_custom_actions() -> str:
         return text
 
     except Exception as e:
-        err = str(e)
-        if "404" in err:
-            return (
-                "⚠️ The `GET /custom_actions` collection endpoint is not available on this "
+        if isinstance(e, OpenProjectAPIError) and e.status == 404:
+            raise ToolError(
+                "The `GET /custom_actions` collection endpoint is not available on this "
                 "OpenProject instance (Community Edition returns 404 for this endpoint). "
                 "Use `get_custom_action(action_id)` with a known ID instead, or check "
                 "Administration → Work packages → Custom actions in the web UI to find IDs."
-            )
-        return format_error(f"Failed to list custom actions: {err}")
+            ) from e
+        raise ToolError(describe_failure("list custom actions", e)) from e
 
 
 @tracked_tool(
@@ -60,7 +63,7 @@ async def get_custom_action(action_id: int) -> str:
     Returns:
         Custom action details including name, description, and conditions
     """
-    try:
+    with tool_errors(f"get custom action #{action_id}"):
         client = get_client()
         action = await client.get_custom_action(action_id)
 
@@ -82,9 +85,6 @@ async def get_custom_action(action_id: int) -> str:
 
         return text
 
-    except Exception as e:
-        return format_error(f"Failed to get custom action #{action_id}: {e!s}")
-
 
 @tracked_tool(
     tags={"write", "custom-actions", "custom-actions-write", "execute_custom_action"}
@@ -104,7 +104,9 @@ async def execute_custom_action(action_id: int, work_package_id: int) -> str:
         Success message with the updated work package details, or an error if
         the action is not applicable to the work package's current state
     """
-    try:
+    with tool_errors(
+        f"execute custom action #{action_id} on work package #{work_package_id}"
+    ):
         client = get_client()
         result = await client.execute_custom_action(action_id, work_package_id)
 
@@ -117,8 +119,3 @@ async def execute_custom_action(action_id: int, work_package_id: int) -> str:
         if status_href:
             text += f"**Status**: {status_href}\n"
         return text
-
-    except Exception as e:
-        return format_failure(
-            f"execute custom action #{action_id} on work package #{work_package_id}", e
-        )

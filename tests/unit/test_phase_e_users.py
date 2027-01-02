@@ -12,6 +12,8 @@ sys.path.insert(
     0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 )
 
+from tool_failure import failure
+
 from src.tools.users import (
     CreateUserInput,
     UpdateMyPreferencesInput,
@@ -56,8 +58,12 @@ async def test_create_user_403():
         mock_client = AsyncMock()
         mock_client.create_user = AsyncMock(side_effect=Exception("API Error 403"))
         mock_get_client.return_value = mock_client
-        result = await create_user(
-            CreateUserInput(login="x", first_name="X", last_name="Y", email="x@x.com")
+        result = await failure(
+            create_user(
+                CreateUserInput(
+                    login="x", first_name="X", last_name="Y", email="x@x.com"
+                )
+            )
         )
         assert "administrator" in result.lower()
 
@@ -86,7 +92,9 @@ async def test_update_user_403():
         mock_client = AsyncMock()
         mock_client.update_user = AsyncMock(side_effect=Exception("API Error 403"))
         mock_get_client.return_value = mock_client
-        result = await update_user(UpdateUserInput(user_id=99, status="locked"))
+        result = await failure(
+            update_user(UpdateUserInput(user_id=99, status="locked"))
+        )
         assert "administrator" in result.lower()
 
 

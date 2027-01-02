@@ -142,16 +142,15 @@ async def test_list_time_entries_by_date(
             if offset is not None
         }
         result = await call_tool("list_time_entries", page_size=100, **dates)
-        assert "❌" not in result
         assert (f"#{entry['id']}**" in result) is expected
     finally:
         await client.delete_time_entry(entry["id"])
 
 
 async def test_refused_time_entry_query_shows_the_filters(
-    call_tool: Callable[..., Awaitable[str]],
+    call_refused_tool: Callable[..., Awaitable[str]],
 ) -> None:
-    result = await call_tool("list_time_entries", user_id=999999999)
+    result = await call_refused_tool("list_time_entries", user_id=999999999)
 
     assert "User filter has invalid values." in result
     assert '{"user": {"operator": "=", "values": ["999999999"]}}' in result

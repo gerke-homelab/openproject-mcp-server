@@ -3,6 +3,7 @@
 import json
 from typing import Any, ClassVar, Literal
 
+from fastmcp.exceptions import ToolError
 from pydantic import Field
 
 from src.server import get_client
@@ -11,8 +12,6 @@ from src.tools.tool_input import ClearableInput, ToolInput
 from src.utils.background_delete import report_background_delete
 from src.utils.concurrency import started
 from src.utils.formatting import (
-    format_error,
-    format_failure,
     format_incomplete,
     format_notes,
     format_page_footer,
@@ -21,6 +20,7 @@ from src.utils.formatting import (
     format_success,
     validate_pagination,
 )
+from src.utils.tool_errors import tool_errors
 
 ProjectStatus = Literal[
     "on_track", "at_risk", "off_track", "not_started", "finished", "discontinued"
@@ -47,9 +47,8 @@ async def list_projects(
     Returns:
         Formatted list of projects with their status and basic information
     """
-    try:
-        if err := validate_pagination(offset, page_size):
-            return err
+    with tool_errors("list projects"):
+        validate_pagination(offset, page_size)
 
         client = get_client()
 
@@ -68,9 +67,6 @@ async def list_projects(
 
         # Format with hierarchy
         return _format_project_hierarchy(projects) + footer
-
-    except Exception as e:
-        return format_error(f"Failed to list projects: {e!s}")
 
 
 def _format_project_hierarchy(projects: list) -> str:
@@ -142,7 +138,7 @@ async def get_project(project_id: int) -> str:
     Returns:
         Detailed project information including description and settings
     """
-    try:
+    with tool_errors("get project"):
         client = get_client()
         project = await client.get_project(project_id)
 
@@ -171,9 +167,6 @@ async def get_project(project_id: int) -> str:
             text += f"**Updated**: {project['updatedAt']}\n"
 
         return text
-
-    except Exception as e:
-        return format_error(f"Failed to get project: {e!s}")
 
 
 class CreateProjectInput(ToolInput):
@@ -261,7 +254,7 @@ async def create_project(input: CreateProjectInput) -> str:
             "public": false
         }
     """
-    try:
+    with tool_errors("create project"):
         client = get_client()
 
         data: dict[str, Any] = {
@@ -291,9 +284,6 @@ async def create_project(input: CreateProjectInput) -> str:
 
         return text + format_notes(result)
 
-    except Exception as e:
-        return format_failure("create project", e)
-
 
 @tracked_tool(tags={"write", "projects", "projects-write", "admin", "add_subproject"})
 async def add_subproject(input: AddSubprojectInput) -> str:
@@ -317,18 +307,18 @@ async def add_subproject(input: AddSubprojectInput) -> str:
             "public": false
         }
     """
-    try:
+    with tool_errors("create subproject"):
         client = get_client()
 
         # Validate parent project exists and is active
         try:
             parent_project = await client.get_project(input.parent_id)
-            if not parent_project.get("active", False):
-                return format_error(f"Parent project #{input.parent_id} is not active")
         except Exception as e:
-            return format_error(
+            raise ToolError(
                 f"Parent project #{input.parent_id} not found or inaccessible: {e!s}"
-            )
+            ) from e
+        if not parent_project.get("active", False):
+            raise ToolError(f"Parent project #{input.parent_id} is not active")
 
         # Create subproject with parent_id
         data = {
@@ -354,9 +344,6 @@ async def add_subproject(input: AddSubprojectInput) -> str:
 
         return text + format_notes(result)
 
-    except Exception as e:
-        return format_failure("create subproject", e)
-
 
 @tracked_tool(tags={"read", "projects", "projects-read", "get_subprojects"})
 async def get_subprojects(parent_id: int) -> str:
@@ -371,14 +358,14 @@ async def get_subprojects(parent_id: int) -> str:
     Example:
         parent_id: 1
     """
-    try:
+    with tool_errors("get subprojects"):
         client = get_client()
 
         async with started(client.get_subprojects(parent_id)) as read_children:
             try:
                 parent_project = await client.get_project(parent_id)
             except Exception as e:
-                return format_error(f"Parent project #{parent_id} not found: {e!s}")
+                raise ToolError(f"Parent project #{parent_id} not found: {e!s}") from e
             result = await read_children()
         subprojects = result.get("_embedded", {}).get("elements", [])
 
@@ -405,9 +392,6 @@ async def get_subprojects(parent_id: int) -> str:
 
         return text
 
-    except Exception as e:
-        return format_error(f"Failed to get subprojects: {e!s}")
-
 
 @tracked_tool(tags={"write", "projects", "projects-write", "update_project"})
 async def update_project(input: UpdateProjectInput) -> str:
@@ -419,13 +403,13 @@ async def update_project(input: UpdateProjectInput) -> str:
     Returns:
         Success message with updated project details
     """
-    try:
+    with tool_errors("update project"):
         client = get_client()
 
         update_data = input.model_dump(exclude_unset=True, exclude={"project_id"})
 
         if not update_data:
-            return format_error("No fields provided to update")
+            raise ToolError("No fields provided to update")
 
         result = await client.update_project(input.project_id, update_data)
 
@@ -436,9 +420,6 @@ async def update_project(input: UpdateProjectInput) -> str:
         text += f"**Status**: {format_project_status(result)}\n"
 
         return text + format_notes(result)
-
-    except Exception as e:
-        return format_failure("update project", e)
 
 
 @tracked_tool(tags={"write", "projects", "projects-write", "admin", "delete_project"})
@@ -451,7 +432,7 @@ async def delete_project(project_id: int) -> str:
     Returns:
         If the project is deleted, or how to check it later
     """
-    try:
+    with tool_errors("delete project"):
         client = get_client()
         await client.delete_project(project_id)
         return await report_background_delete(
@@ -460,6 +441,3 @@ async def delete_project(project_id: int) -> str:
             check=f"get_project(project_id={project_id})",
             repeat=f"delete_project(project_id={project_id})",
         )
-
-    except Exception as e:
-        return format_failure("delete project", e)

@@ -3,7 +3,8 @@
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.utils.dates import IsoTime
-from src.utils.formatting import format_error, format_failure, format_incomplete
+from src.utils.formatting import format_incomplete
+from src.utils.tool_errors import tool_errors
 
 
 @tracked_tool(tags={"read", "reminders", "reminders-read", "list_reminders"})
@@ -16,7 +17,7 @@ async def list_reminders(work_package_id: int) -> str:
     Returns:
         List of reminders with dates, notes, and completion status
     """
-    try:
+    with tool_errors("list reminders"):
         client = get_client()
         result = await client.get_reminders(work_package_id)
         reminders = result.get("_embedded", {}).get("elements", [])
@@ -34,8 +35,6 @@ async def list_reminders(work_package_id: int) -> str:
         text += format_incomplete(result)
 
         return text
-    except Exception as e:
-        return format_error(f"Failed to list reminders: {e!s}")
 
 
 @tracked_tool(
@@ -69,7 +68,7 @@ async def create_reminder(
             "note": "Review acceptance criteria"
         }
     """
-    try:
+    with tool_errors("create reminder"):
         client = get_client()
         reminder = await client.create_reminder(work_package_id, remind_at, note=note)
         reminder_id = reminder.get("id", "N/A")
@@ -80,5 +79,3 @@ async def create_reminder(
         if response_note:
             text += f"**Note**: {response_note}\n"
         return text
-    except Exception as e:
-        return format_failure("create reminder", e)

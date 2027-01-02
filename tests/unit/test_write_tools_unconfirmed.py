@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from pydantic import BaseModel
+from tool_failure import failure
 
 import src.server
 import src.tools
@@ -90,7 +91,7 @@ async def test_unconfirmed_write_is_not_reported_as_failed(name):
         },
     )()
     with patch.object(module, "get_client", return_value=client):
-        text = await tool(**arguments)
+        text = await failure(tool(**arguments))
     assert str(error) in text
     assert "Tried to" in text
     assert "Failed to" not in text

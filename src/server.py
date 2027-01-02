@@ -102,7 +102,7 @@ class OpenProjectMCP(FastMCP):
 
 _http = load_http_settings(os.environ)
 
-mcp = OpenProjectMCP(name="openproject-mcp")
+mcp = OpenProjectMCP(name="openproject-mcp", mask_error_details=True)
 mcp.add_middleware(
     ToolTimeLimit(
         _parse_seconds(

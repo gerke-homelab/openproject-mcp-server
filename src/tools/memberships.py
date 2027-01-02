@@ -2,19 +2,20 @@
 
 from typing import Any
 
+from fastmcp.exceptions import ToolError
 from pydantic import Field, model_validator
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
 from src.utils.formatting import (
-    format_error,
-    format_failure,
     format_notes,
     format_page_footer,
     format_success,
     validate_pagination,
 )
+from src.utils.hal import embedded_resources
+from src.utils.tool_errors import tool_errors
 
 
 class CreateMembershipInput(ToolInput):
@@ -65,6 +66,11 @@ class UpdateMembershipInput(ToolInput):
         return self
 
 
+def _role_names(membership: dict[str, Any]) -> list[str]:
+    roles = (membership.get("_embedded") or {}).get("roles") or []
+    return [role.get("name", "Unknown") for role in roles]
+
+
 @tracked_tool(tags={"read", "memberships", "memberships-read", "list_memberships"})
 async def list_memberships(
     project_id: int | None = None,
@@ -83,9 +89,8 @@ async def list_memberships(
     Returns:
         List of memberships with project, user, and role information
     """
-    try:
-        if err := validate_pagination(offset, page_size):
-            return err
+    with tool_errors("list memberships"):
+        validate_pagination(offset, page_size)
 
         client = get_client()
 
@@ -129,9 +134,6 @@ async def list_memberships(
 
         return text
 
-    except Exception as e:
-        return format_error(f"Failed to list memberships: {e!s}")
-
 
 @tracked_tool(tags={"read", "memberships", "memberships-read", "get_membership"})
 async def get_membership(membership_id: int) -> str:
@@ -143,7 +145,7 @@ async def get_membership(membership_id: int) -> str:
     Returns:
         Detailed membership information
     """
-    try:
+    with tool_errors("get membership"):
         client = get_client()
         member = await client.get_membership(membership_id)
 
@@ -174,9 +176,6 @@ async def get_membership(membership_id: int) -> str:
 
         return text
 
-    except Exception as e:
-        return format_error(f"Failed to get membership: {e!s}")
-
 
 @tracked_tool(tags={"write", "memberships", "memberships-write", "create_membership"})
 async def create_membership(input: CreateMembershipInput) -> str:
@@ -195,7 +194,7 @@ async def create_membership(input: CreateMembershipInput) -> str:
             "role_ids": [1, 3]
         }
     """
-    try:
+    with tool_errors("create membership"):
         client = get_client()
 
         data: dict[str, Any] = {"project_id": input.project_id}
@@ -206,7 +205,7 @@ async def create_membership(input: CreateMembershipInput) -> str:
         elif input.group_id:
             data["group_id"] = input.group_id
         else:
-            return format_error("Either user_id or group_id is required")
+            raise ToolError("Either user_id or group_id is required")
 
         # Add roles
         if input.role_ids:
@@ -214,7 +213,7 @@ async def create_membership(input: CreateMembershipInput) -> str:
         elif input.role_id:
             data["role_id"] = input.role_id
         else:
-            return format_error("Either role_ids or role_id is required")
+            raise ToolError("Either role_ids or role_id is required")
 
         if input.notification_message:
             data["notification_message"] = input.notification_message
@@ -224,19 +223,15 @@ async def create_membership(input: CreateMembershipInput) -> str:
         text = format_success("Membership created successfully!\n\n")
         text += f"**ID**: #{result.get('id', 'N/A')}\n"
 
-        embedded = result.get("_embedded", {})
+        embedded = embedded_resources(result)
         if "project" in embedded:
             text += f"**Project**: {embedded['project'].get('name', 'Unknown')}\n"
         if "principal" in embedded:
             text += f"**User/Group**: {embedded['principal'].get('name', 'Unknown')}\n"
-        if "roles" in embedded:
-            roles = [r.get("name", "Unknown") for r in embedded["roles"]]
+        if roles := _role_names(result):
             text += f"**Roles**: {', '.join(roles)}\n"
 
         return text + format_notes(result)
-
-    except Exception as e:
-        return format_failure("create membership", e)
 
 
 @tracked_tool(tags={"write", "memberships", "memberships-write", "update_membership"})
@@ -249,7 +244,7 @@ async def update_membership(input: UpdateMembershipInput) -> str:
     Returns:
         Success message with updated membership details
     """
-    try:
+    with tool_errors("update membership"):
         client = get_client()
 
         update_data: dict[str, Any] = {}
@@ -263,7 +258,7 @@ async def update_membership(input: UpdateMembershipInput) -> str:
             update_data["notification_message"] = input.notification_message
 
         if not update_data:
-            return format_error("No fields provided to update")
+            raise ToolError("No fields provided to update")
 
         result = await client.update_membership(input.membership_id, update_data)
 
@@ -271,15 +266,10 @@ async def update_membership(input: UpdateMembershipInput) -> str:
             f"Membership #{input.membership_id} updated successfully!\n\n"
         )
 
-        embedded = result.get("_embedded", {})
-        if "roles" in embedded:
-            roles = [r.get("name", "Unknown") for r in embedded["roles"]]
+        if roles := _role_names(result):
             text += f"**Roles**: {', '.join(roles)}\n"
 
         return text + format_notes(result)
-
-    except Exception as e:
-        return format_failure("update membership", e)
 
 
 @tracked_tool(tags={"write", "memberships", "memberships-write", "delete_membership"})
@@ -290,9 +280,9 @@ async def delete_membership(membership_id: int) -> str:
         membership_id: ID of the membership to delete
 
     Returns:
-        Success or error message
+        Success message
     """
-    try:
+    with tool_errors("delete membership"):
         client = get_client()
 
         success = await client.delete_membership(membership_id)
@@ -300,7 +290,4 @@ async def delete_membership(membership_id: int) -> str:
         if success:
             return format_success(f"Membership #{membership_id} deleted successfully")
         else:
-            return format_error(f"Failed to delete membership #{membership_id}")
-
-    except Exception as e:
-        return format_failure("delete membership", e)
+            raise ToolError(f"Failed to delete membership #{membership_id}")

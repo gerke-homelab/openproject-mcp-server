@@ -138,6 +138,21 @@ read-only.
 
 The switch limits what an MCP client can do. It does not limit the API token.
 
+### Errors
+
+> **Migration (breaking):** before version 5.0.0, a failed call was a normal result with
+> a text that began with `❌ Error:`. Check `isError` in place of that text.
+
+A failed call has `isError: true` in the MCP result, and its text says what failed and
+why. This includes arguments that the tool refuses.
+
+**Read the text before you repeat a write.** A write that did only a part of its work is
+also an error, because the caller did not get what it asked for. Examples are a work
+package that was created without one of its relations, and a value that OpenProject did
+not store. The text then says what exists now, and which call completes the work. The
+same applies to a write without a usable answer: it starts with `Tried to` in place of
+`Failed to`.
+
 ### Time limit
 
 `OPENPROJECT_MCP_TOOL_TIMEOUT` is the only time setting. It limits a whole tool
@@ -278,23 +293,24 @@ src/
   limits.py          — HTTP mode: limits for every request
   log_format.py      — One record is one log line
   github_actions.py  — Which GitHub Actions jobs may read
-  tools/             — One module per API domain (26 modules)
+  tools/             — One module per API domain
   utils/
     formatting.py    — Markdown formatters
+    tool_errors.py   — Marks a failed tool call as an MCP error
     report_formatter.py — Weekly report generation
 scripts/
   setup_test_project.py — One-time integration test environment setup
   smoke_test_image.py — Checks a built container image
 tests/
-  unit/              — 192 network-free unit tests
-  integration/       — 79 live integration tests (pytest -m integration)
+  unit/              — Network-free unit tests
+  integration/       — Live integration tests (pytest -m integration)
 docs/
   integration-test-setup.md — Click-ops checklist for test environment
   remote-access.md   — HTTP mode for self-hosters
   superpowers/plans/ — Phase-by-phase API coverage master plan
 ```
 
-All tools return formatted Markdown strings and catch all exceptions via `format_error(...)`. The server dynamically computes the tool count at startup and logs it.
+All tools return formatted Markdown strings. A failed call raises `ToolError`, through `tool_errors(...)` in `src/utils/tool_errors.py`. The server dynamically computes the tool count at startup and logs it.
 
 ---
 

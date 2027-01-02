@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 import pytest
 from fake_api import REFUSAL, FakeApi
+from tool_failure import failure
 
 from src.tools import memberships, projects, relations, time_entries, work_packages
 from src.utils import background_delete
@@ -114,7 +115,7 @@ async def test_refused_write_reports_the_server_error(module, tool, argument, me
     api = FakeApi(**RESOURCES)
     api.refused_method = method
 
-    text = await _call(api, module, tool, argument)
+    text = await failure(_call(api, module, tool, argument))
 
     assert REFUSAL in text
     assert "✅" not in text
@@ -170,7 +171,7 @@ async def test_refused_write_reports_the_server_error(module, tool, argument, me
 async def test_incomplete_input_writes_nothing(module, tool, argument):
     api = FakeApi(**RESOURCES)
 
-    text = await _call(api, module, tool, argument)
+    text = await failure(_call(api, module, tool, argument))
 
     assert "successfully" not in text
     assert api.writes == []
@@ -180,11 +181,13 @@ async def test_incomplete_input_writes_nothing(module, tool, argument):
 async def test_subproject_needs_an_active_parent(parent):
     api = FakeApi(**({"projects__4": parent} if parent else {}))
 
-    text = await _call(
-        api,
-        projects,
-        "add_subproject",
-        projects.AddSubprojectInput(parent_id=4, name="Sub", identifier="sub"),
+    text = await failure(
+        _call(
+            api,
+            projects,
+            "add_subproject",
+            projects.AddSubprojectInput(parent_id=4, name="Sub", identifier="sub"),
+        )
     )
 
     assert "Parent project #4" in text

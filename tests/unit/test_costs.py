@@ -4,6 +4,8 @@ import os
 import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from tool_failure import failure
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -65,5 +67,5 @@ async def test_get_budget_error():
     with patch("src.tools.costs.get_client", return_value=mock):
         from src.tools.costs import get_budget
 
-        result = await get_budget(999)
+        result = await failure(get_budget(999))
         assert "Failed" in result

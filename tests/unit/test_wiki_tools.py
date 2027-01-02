@@ -8,6 +8,8 @@ import os
 import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from tool_failure import failure
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -58,6 +60,6 @@ async def test_get_wiki_page_error():
         with patch("src.tools.wiki.get_client", return_value=mock):
             from src.tools.wiki import get_wiki_page
 
-            result = await get_wiki_page(wiki_page_id=999)
+            result = await failure(get_wiki_page(wiki_page_id=999))
             assert "error" in result.lower() or "failed" in result.lower()
             print("✅ PASSED: get_wiki_page error handled")

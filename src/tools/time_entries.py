@@ -2,21 +2,22 @@
 
 from typing import Any
 
+from fastmcp.exceptions import ToolError
 from pydantic import Field
 
+from src.client import OpenProjectAPIError
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
 from src.utils.dates import IsoDate
 from src.utils.formatting import (
     duration_hours,
-    format_error,
-    format_failure,
     format_page_footer,
     format_success,
     validate_pagination,
 )
 from src.utils.hal import link_target
+from src.utils.tool_errors import describe_failure, tool_errors
 
 
 class CreateTimeEntryInput(ToolInput):
@@ -45,6 +46,19 @@ class UpdateTimeEntryInput(ToolInput):
     comment: str | None = Field(None, description="New comment")
 
 
+_COMMON_ACTIVITIES = """\
+⚠️  **Common Time Entry Activities:**
+
+- **Management** (ID: 1)
+- **Specification** (ID: 2)
+- **Development** (ID: 3)
+- **Testing** (ID: 4)
+
+Note: OpenProject returned no activities. These are the IDs of a standard installation:
+check the answer of the first time entry that you create.
+"""
+
+
 @tracked_tool(tags={"read", "time-entries", "time-entries-read", "list_time_entries"})
 async def list_time_entries(
     work_package_id: int | None = None,
@@ -67,9 +81,8 @@ async def list_time_entries(
     Returns:
         One page of time entries, and the total hours of all matching entries
     """
-    try:
-        if err := validate_pagination(offset, page_size):
-            return err
+    with tool_errors("list time entries"):
+        validate_pagination(offset, page_size)
 
         client = get_client()
 
@@ -140,9 +153,6 @@ async def list_time_entries(
 
         return text
 
-    except Exception as e:
-        return format_error(f"Failed to list time entries: {e!s}")
-
 
 @tracked_tool(tags={"write", "time-entries", "time-entries-write", "create_time_entry"})
 async def create_time_entry(input: CreateTimeEntryInput) -> str:
@@ -169,7 +179,7 @@ async def create_time_entry(input: CreateTimeEntryInput) -> str:
             "comment": "Implemented feature X"
         }
     """
-    try:
+    with tool_errors("create time entry"):
         client = get_client()
 
         data = {
@@ -200,9 +210,6 @@ async def create_time_entry(input: CreateTimeEntryInput) -> str:
 
         return text
 
-    except Exception as e:
-        return format_failure("create time entry", e)
-
 
 @tracked_tool(tags={"write", "time-entries", "time-entries-write", "update_time_entry"})
 async def update_time_entry(input: UpdateTimeEntryInput) -> str:
@@ -214,7 +221,7 @@ async def update_time_entry(input: UpdateTimeEntryInput) -> str:
     Returns:
         Success message with updated time entry details
     """
-    try:
+    with tool_errors("update time entry"):
         client = get_client()
 
         update_data: dict[str, Any] = {}
@@ -229,7 +236,7 @@ async def update_time_entry(input: UpdateTimeEntryInput) -> str:
             update_data["comment"] = input.comment
 
         if not update_data:
-            return format_error("No fields provided to update")
+            raise ToolError("No fields provided to update")
 
         result = await client.update_time_entry(input.time_entry_id, update_data)
 
@@ -247,9 +254,6 @@ async def update_time_entry(input: UpdateTimeEntryInput) -> str:
 
         return text
 
-    except Exception as e:
-        return format_failure("update time entry", e)
-
 
 @tracked_tool(tags={"write", "time-entries", "time-entries-write", "delete_time_entry"})
 async def delete_time_entry(time_entry_id: int) -> str:
@@ -259,9 +263,9 @@ async def delete_time_entry(time_entry_id: int) -> str:
         time_entry_id: ID of the time entry to delete
 
     Returns:
-        Success or error message
+        Success message
     """
-    try:
+    with tool_errors("delete time entry"):
         client = get_client()
 
         success = await client.delete_time_entry(time_entry_id)
@@ -269,10 +273,7 @@ async def delete_time_entry(time_entry_id: int) -> str:
         if success:
             return format_success(f"Time entry #{time_entry_id} deleted successfully")
         else:
-            return format_error(f"Failed to delete time entry #{time_entry_id}")
-
-    except Exception as e:
-        return format_failure("delete time entry", e)
+            raise ToolError(f"Failed to delete time entry #{time_entry_id}")
 
 
 @tracked_tool(
@@ -286,8 +287,8 @@ async def delete_time_entry(time_entry_id: int) -> str:
 async def list_time_entry_activities() -> str:
     """List available time entry activities.
 
-    Note: This endpoint may return 404 on some OpenProject instances, but
-    common activity IDs are: 1=Management, 2=Specification, 3=Development, 4=Testing
+    Note: This endpoint may return 404 on some OpenProject instances. The answer
+    then has the IDs of a standard installation, which can differ on yours.
 
     Returns:
         List of available activities or common activity IDs
@@ -299,14 +300,7 @@ async def list_time_entry_activities() -> str:
         activities = result.get("_embedded", {}).get("elements", [])
 
         if not activities:
-            # Fallback to common activity IDs
-            text = "⚠️  **Common Time Entry Activities:**\n\n"
-            text += "- **Management** (ID: 1)\n"
-            text += "- **Specification** (ID: 2)\n"
-            text += "- **Development** (ID: 3)\n"
-            text += "- **Testing** (ID: 4)\n"
-            text += "\nNote: Use these IDs when creating/updating time entries.\n"
-            return text
+            return _COMMON_ACTIVITIES
 
         text = "✅ **Available Time Entry Activities:**\n\n"
         for activity in activities:
@@ -316,12 +310,7 @@ async def list_time_entry_activities() -> str:
 
         return text
 
-    except Exception:
-        # Return common activities on error
-        text = "⚠️  **Common Time Entry Activities:**\n\n"
-        text += "- **Management** (ID: 1)\n"
-        text += "- **Specification** (ID: 2)\n"
-        text += "- **Development** (ID: 3)\n"
-        text += "- **Testing** (ID: 4)\n"
-        text += "\nNote: API endpoint unavailable. Use these common IDs.\n"
-        return text
+    except Exception as e:
+        if isinstance(e, OpenProjectAPIError) and e.status == 404:
+            return _COMMON_ACTIVITIES
+        raise ToolError(describe_failure("list time entry activities", e)) from e
