@@ -104,7 +104,7 @@ class RemoteServer:
         self.signing_key = secrets.token_hex(32)
         self.environment = {
             "OPENPROJECT_MCP_TRANSPORT": "http",
-            "OPENPROJECT_URL": self.openproject.url,
+            "OPENPROJECT_URL": self.openproject.url.replace("127.0.0.1", "localhost"),
             "OPENPROJECT_MCP_PUBLIC_URL": self.url,
             "OPENPROJECT_MCP_HTTP_PORT": str(self._port),
             "OPENPROJECT_MCP_DATA_DIR": str(self.data_dir),

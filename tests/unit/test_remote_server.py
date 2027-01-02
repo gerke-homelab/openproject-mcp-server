@@ -10,6 +10,7 @@ import httpx2
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fake_identity import EXCHANGE, MCP_CLIENT
+from live_shapes import activity, collection, relation, work_package
 from remote_harness import (
     CLAUDE_CLIENTS,
     FAST_PINGS,
@@ -56,6 +57,7 @@ def server(servers):
     good.idp.omits_exchanged_scope = False
     good.idp.granted_api_scope = "api_v3"
     good.idp.is_down = False
+    good.openproject.resources = {}
 
 
 def authorize_url(server, **query):
@@ -251,6 +253,51 @@ async def test_two_users_at_the_same_time_never_share_an_identity(server):
 async def test_the_isolation_check_notices_a_shared_client(servers):
     answers = await who_answers(servers[1])
     assert answers != {"alice": {"alice"}, "bob": {"bob"}}
+
+
+def work_package_of(user):
+    wp = work_package(7, f"subject for {user}", customField3="5")
+    wp["_links"]["schema"] = {"href": "/api/v3/work_packages/schemas/7"}
+    ends = ((7, "Here"), (8, f"relation for {user}"))
+    wp["_embedded"] = {
+        "relations": collection(relation(1, "relates", "relates", *ends))
+    }
+    return wp
+
+
+async def test_two_users_at_the_same_time_share_no_answer_connection_or_cookie(server):
+    openproject = server.openproject
+    openproject.callers_by_connection.clear()
+    openproject.cookies.clear()
+    openproject.resources = {
+        "/work_packages/7": work_package_of,
+        "/work_packages/7/activities": lambda user: collection(
+            activity(1, 5, f"comment for {user}")
+        ),
+        "/work_packages/schemas/7": lambda user: {
+            "customField3": {"name": f"field for {user}"}
+        },
+    }
+    users = ("alice", "bob")
+    logins = [Login(server, user) for user in users]
+    async with server.client(logins[0]) as alice, server.client(logins[1]) as bob:
+        answers = await asyncio.gather(
+            *(
+                ask(client, "get_work_package", {"work_package_id": 7})
+                for _ in range(15)
+                for client in (alice, bob)
+            )
+        )
+
+    for i, (user, other) in enumerate((users, users[::-1])):
+        (answer,) = set(answers[i::2])
+        for part in ("subject", "comment", "field", "relation"):
+            assert f"{part} for {user}" in answer
+        assert other not in answer
+    callers = openproject.callers_by_connection.values()
+    assert {len(set(users)) for users in callers} == {1}
+    assert max(len(users) for users in callers) > 1
+    assert openproject.cookies == {""}
 
 
 async def test_every_tool_call_exchanges_the_token_again(server):

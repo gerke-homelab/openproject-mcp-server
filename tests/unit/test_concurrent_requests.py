@@ -26,6 +26,7 @@ ACTIVITIES = f"{WP}/activities"
 PROJECT = "/api/v3/projects/1"
 PROJECTS = "/api/v3/projects"
 FORM = f"{WP}/form"
+UPLOAD = f"{WP}/attachments"
 
 
 class _Server:
@@ -64,6 +65,7 @@ class _Server:
             PROJECT: {"id": 1, "name": "Parent"},
             PROJECTS: collection({"id": 2, "name": "Child", "active": True}),
             FORM: {"_type": "Form"},
+            UPLOAD: {"id": 3},
         }
 
     async def handle(self, request: web.Request) -> web.Response:
@@ -316,6 +318,37 @@ async def test_request_without_an_answer_ends_with_a_timeout(monkeypatch):
             await asyncio.wait_for(client._request("GET", "/projects/1"), 10)
 
 
+async def test_upload_has_a_longer_time_limit_than_other_requests(monkeypatch):
+    monkeypatch.setattr(OpenProjectClient, "_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(OpenProjectClient, "_MAX_RETRIES", 1)
+    async with _serving() as server:
+        server.answers_after = {PROJECT: "never", UPLOAD: "released"}
+        client = OpenProjectClient(base_url=server.url, api_key="k")
+        async with shared_sessions():
+            upload = asyncio.ensure_future(
+                client.upload_attachment("work_packages", 929, b"x", "a.txt")
+            )
+            await asyncio.wait_for(server.arrived[UPLOAD].wait(), 10)
+            with pytest.raises(Exception, match=r"^Timeout accessing"):
+                await client._request("GET", "/projects/1")
+            server.arrived["released"].set()
+            assert await asyncio.wait_for(upload, 10) == {"id": 3}
+
+
+@pytest.mark.parametrize("method", ["GET", "PATCH"])
+async def test_failed_login_opens_no_connection(method):
+    async def refuse():
+        raise ValueError("log in again")
+
+    client = OpenProjectClient(base_url="http://op.test", bearer_token=refuse)
+    with patch.object(client, "_new_session") as new_session:
+        async with shared_sessions():
+            with pytest.raises(ValueError, match="log in again"):
+                await client._request(method, "/projects/1")
+
+    new_session.assert_not_called()
+
+
 async def test_requests_go_through_the_proxy():
     async with _serving() as server:
         client = OpenProjectClient(
@@ -373,6 +406,16 @@ async def test_write_does_not_meet_the_closed_connection_of_a_read(method, monke
             await client._request(method, "/work_packages/929", {"subject": "New"})
 
     assert requests == ["GET", method]
+
+
+async def test_read_that_meets_a_closed_connection_is_sent_again_at_once(monkeypatch):
+    monkeypatch.setattr(OpenProjectClient, "_MAX_RETRIES", 1)
+    async with _closing_after_one_answer(200, 200) as (client, requests):
+        async with shared_sessions():
+            await client._request("GET", "/work_packages/929")
+            await client._request("GET", "/work_packages/929")
+
+    assert requests == ["GET", "GET"]
 
 
 async def test_repeated_write_does_not_meet_the_closed_connection_of_the_first(
