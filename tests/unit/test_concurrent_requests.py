@@ -127,6 +127,7 @@ async def _closing_after_one_answer(*statuses: int):
     The request counts as sent for the client, and the server does not see it.
     """
     requests: list[str] = []
+    crossed: list[bytes] = []
     answers = iter(statuses)
 
     async def serve(reader, writer):
@@ -140,7 +141,8 @@ async def _closing_after_one_answer(*statuses: int):
                 'Content-Length: 8\r\n\r\n{"id":1}'.encode()
             )
             await writer.drain()
-            await reader.read(1)
+            if start := await reader.read(1):
+                crossed.append(start)
         except asyncio.IncompleteReadError:
             pass
         finally:
@@ -149,7 +151,7 @@ async def _closing_after_one_answer(*statuses: int):
     server = await asyncio.start_server(serve, "127.0.0.1", 0)
     url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
     try:
-        yield OpenProjectClient(base_url=url, api_key="k"), requests
+        yield OpenProjectClient(base_url=url, api_key="k"), requests, crossed
     finally:
         server.close()
 
@@ -400,32 +402,35 @@ async def test_requests_of_one_tool_call_share_a_connection_and_close_it():
 @pytest.mark.parametrize("method", ["PATCH", "POST", "DELETE"])
 async def test_write_does_not_meet_the_closed_connection_of_a_read(method, monkeypatch):
     monkeypatch.setattr(OpenProjectClient, "_MAX_RETRIES", 1)
-    async with _closing_after_one_answer(200, 200) as (client, requests):
+    async with _closing_after_one_answer(200, 200) as (client, requests, crossed):
         async with shared_sessions():
             await client._request("GET", "/work_packages/929")
             await client._request(method, "/work_packages/929", {"subject": "New"})
 
     assert requests == ["GET", method]
+    assert crossed == []
 
 
 async def test_read_that_meets_a_closed_connection_is_sent_again_at_once(monkeypatch):
     monkeypatch.setattr(OpenProjectClient, "_MAX_RETRIES", 1)
-    async with _closing_after_one_answer(200, 200) as (client, requests):
+    async with _closing_after_one_answer(200, 200) as (client, requests, crossed):
         async with shared_sessions():
             await client._request("GET", "/work_packages/929")
             await client._request("GET", "/work_packages/929")
 
     assert requests == ["GET", "GET"]
+    assert crossed == [b"G"]
 
 
 async def test_repeated_write_does_not_meet_the_closed_connection_of_the_first(
     monkeypatch,
 ):
     monkeypatch.setattr(OpenProjectClient, "_MAX_RETRIES", 2)
-    async with _closing_after_one_answer(429, 200) as (client, requests):
+    async with _closing_after_one_answer(429, 200) as (client, requests, crossed):
         await client._request("PATCH", "/work_packages/929", {"subject": "New"})
 
     assert requests == ["PATCH", "PATCH"]
+    assert crossed == []
 
 
 async def test_reads_and_forms_share_a_connection_and_each_write_has_its_own():
