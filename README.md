@@ -133,7 +133,8 @@ call, and each request in the call takes its time from it:
 - A read that gets no answer in 60% of the limit is sent again in the time that
   is left.
 - A write is never cut off to send it again, so it can use all the time that is
-  left. It starts only if at least 5 s are left.
+  left. It starts only if at least 6 s are left: 1 s for the connection and 5 s
+  for the answer.
 - An upload of a file has at least 60 s, also if the limit is shorter.
 
 Raise the limit if one large upload or one slow request stops at it. Many MCP

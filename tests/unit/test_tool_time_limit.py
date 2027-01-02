@@ -20,7 +20,12 @@ from fastmcp import Client, FastMCP
 
 from src.client import OpenProjectClient, UnconfirmedWriteError
 from src.server import ToolTimeLimit, mcp
-from src.time_limit import DEFAULT_SECONDS, current_time_limit, time_limit
+from src.time_limit import (
+    DEFAULT_SECONDS,
+    TimeLimit,
+    current_time_limit,
+    time_limit,
+)
 from src.utils import list_fields
 from src.utils.sessions import shared_sessions
 
@@ -177,8 +182,8 @@ async def test_write_that_does_not_start_names_an_earlier_unsolved_failure():
     assert "Earlier in this call: API Error 429" in str(error.value)
 
 
-@pytest.mark.parametrize("seconds", [LONG_LIMIT, 9])
-async def test_connection_leaves_a_write_the_time_for_its_answer(seconds, monkeypatch):
+async def connection_limits_of_a_write(seconds_left, monkeypatch):
+    """Return the time limits of a write and its connection, without sending it."""
     limits = []
 
     async def record(session, method, url, **kwargs):
@@ -187,13 +192,39 @@ async def test_connection_leaves_a_write_the_time_for_its_answer(seconds, monkey
         raise RuntimeError("recorded")
 
     monkeypatch.setattr("aiohttp.ClientSession._request", record)
+    monkeypatch.setattr(TimeLimit, "remaining", lambda limit: seconds_left)
     client = OpenProjectClient(base_url="http://op.test", api_key="k")
-    with time_limit(seconds), pytest.raises(RuntimeError, match="recorded"):
+    with pytest.raises(RuntimeError, match="recorded"):
         await client._request("POST", "/x", {})
     [(total, connect_seconds)] = limits
-    assert 0 < connect_seconds <= OpenProjectClient._CONNECT_TIMEOUT
-    left_for_the_answer = total - connect_seconds
-    assert left_for_the_answer >= OpenProjectClient.MIN_WRITE_TIME - 0.001
+    return total, connect_seconds
+
+
+@pytest.mark.parametrize(
+    ("seconds_left", "expected"), [(LONG_LIMIT, 5), (9, 4), (6.01, 1.01)]
+)
+async def test_connection_leaves_a_write_the_time_for_its_answer(
+    seconds_left, expected, monkeypatch
+):
+    total, connect_seconds = await connection_limits_of_a_write(
+        seconds_left, monkeypatch
+    )
+    assert connect_seconds == pytest.approx(expected)
+    assert total - connect_seconds >= OpenProjectClient.MIN_WRITE_TIME - 0.001
+
+
+@pytest.mark.parametrize("seconds_left", [5.03, 6])
+async def test_write_without_time_to_connect_is_not_blamed_on_the_network(
+    seconds_left, monkeypatch
+):
+    monkeypatch.setattr(TimeLimit, "remaining", lambda limit: seconds_left)
+    client = OpenProjectClient(base_url="http://op.test", api_key="k")
+    with pytest.raises(Exception, match="was not sent") as error:
+        await client._request("POST", "/x", {})
+    text = str(error.value)
+    assert "This request wrote nothing" in text
+    assert "at least 6 s are left" in text
+    assert "network" not in text
 
 
 async def hang():

@@ -511,6 +511,7 @@ class OpenProjectClient:
     _BACKOFF_BASE: ClassVar[float] = 1.0
     _MAX_RETRY_AFTER: ClassVar[float] = 30.0
     _CONNECT_TIMEOUT: ClassVar[float] = 5.0
+    _MIN_CONNECT_TIME: ClassVar[float] = 1.0
     _READ_SHARE: ClassVar[float] = 0.6
     MIN_WRITE_TIME: ClassVar[float] = 5.0
     _UPLOAD_SECONDS: ClassVar[float] = 60.0
@@ -689,10 +690,11 @@ class OpenProjectClient:
 
         All attempts and waits together end at the time limit of the tool call. A
         write can use all the time that is left, but it starts only if there is
-        enough time for a normal answer. A read that gets no answer is stopped
-        earlier, so that there is time to send it again. The connection (DNS, TCP
-        and TLS) has a shorter limit, because its time does not depend on the work
-        that OpenProject does. It also ends early enough to leave a write its time.
+        enough time for a connection and a normal answer. A read that gets no answer
+        is stopped earlier, so that there is time to send it again. The connection
+        (DNS, TCP and TLS) has a shorter limit, because its time does not depend on
+        the work that OpenProject does. It also ends early enough to leave a write
+        its time.
 
         Args:
             method: HTTP method
@@ -711,7 +713,8 @@ class OpenProjectClient:
         safe_url = self._without_credentials(url)
         logger.debug(f"API Request: {method} {safe_url}")
         limit = limit or current_time_limit()
-        min_seconds = self.MIN_WRITE_TIME if is_write else 0.0
+        min_answer_seconds = self.MIN_WRITE_TIME if is_write else 0.0
+        min_seconds = min_answer_seconds + self._MIN_CONNECT_TIME if is_write else 0.0
         request_headers = await self._headers_in_time(
             method, safe_url, is_write, limit, min_seconds
         )
@@ -732,7 +735,9 @@ class OpenProjectClient:
                 is_shortened = not is_write and read_seconds < seconds
                 if is_shortened:
                     seconds = read_seconds
-                delivery = _Delivery(min(self._CONNECT_TIMEOUT, seconds - min_seconds))
+                delivery = _Delivery(
+                    min(self._CONNECT_TIMEOUT, seconds - min_answer_seconds)
+                )
                 headers = None
                 body = None
                 request_params: dict[str, Any] = {
@@ -880,10 +885,11 @@ class OpenProjectClient:
         """
         text = f"{method} {safe_url} was not sent{' again' if failure else ''}."
         if is_write:
+            min_seconds = self.MIN_WRITE_TIME + self._MIN_CONNECT_TIME
             text += (
                 f" This request wrote nothing. A write starts only if at least "
-                f"{self.MIN_WRITE_TIME:g} s are left, because a write that is cut "
-                f"off has an unknown result."
+                f"{min_seconds:g} s are left, because a write that is cut off has an "
+                f"unknown result."
             )
         cause = "The requests before it took too long."
         if failure or limit.last_failure:
