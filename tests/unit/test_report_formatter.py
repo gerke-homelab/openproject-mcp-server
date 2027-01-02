@@ -24,6 +24,15 @@ def test_row_shows_type_assignee_and_status():
     )
 
 
+def test_row_of_a_milestone_shows_its_date():
+    wp = work_package(7, "Launch", type_="Milestone", status="New", date="2026-07-01")
+    del wp["dueDate"]
+    assert (
+        format_work_package_row(wp)
+        == "| [Milestone #7] | Launch | Unassigned | 2026-07-01 | New |"
+    )
+
+
 def test_blocked_status_is_a_blocker():
     wp = work_package(7, "Stuck", status="Blocked")
     assert detect_blockers([wp])[0]["assignee"] == "Unassigned"

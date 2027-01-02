@@ -26,6 +26,7 @@ from src.tools.work_packages import (
     search_work_packages,
 )
 from src.utils import list_fields
+from src.utils.formatting import format_work_package_detail
 from tests.unit.test_client_retry import _FakeResponse, _FakeSession
 
 PAGE = 20
@@ -35,10 +36,21 @@ PRIORITIES: list[dict[str, Any]] = [
     {"id": 9, "name": "High", "position": 3, "isActive": True},
     {"id": 10, "name": "Immediate", "position": 4, "isActive": True},
 ]
-STATUSES = ["New", "In progress", "Rejected", "Closed", "Blocked", "On hold"]
+STATUSES: list[dict[str, Any]] = [
+    {"id": 1, "name": "New", "isClosed": False},
+    {"id": 7, "name": "In progress", "isClosed": False},
+    {"id": 14, "name": "Rejected", "isClosed": True},
+    {"id": 12, "name": "Closed", "isClosed": True},
+    {"id": 15, "name": "Blocked", "isClosed": False},
+    {"id": 16, "name": "Not done", "isClosed": False},
+]
 COLLECTION_FIELDS = {"total", "count", "pageSize", "offset"}
 LINKS = {"status", "type", "assignee", "project", "author", "responsible"}
 PROPERTIES = {"id", "subject", "startDate", "dueDate", "date"}
+
+
+def _status_link(status: dict[str, Any]) -> dict[str, str]:
+    return {"href": f"/api/v3/statuses/{status['id']}", "title": status["name"]}
 
 
 def _priority_link(priority: dict[str, Any]) -> dict[str, str]:
@@ -60,12 +72,18 @@ def _work_package(number: int) -> dict[str, Any]:
         "createdAt": f"2026-03-01T10:00:{(number * 37) % 60:02}.000Z",
         **dates,
         "_links": {
-            "status": {"title": STATUSES[number % len(STATUSES)]},
+            "status": _status_link(STATUSES[number % len(STATUSES)]),
             "type": {"title": "Milestone" if number % 7 == 0 else "Task"},
             "assignee": {"title": "Ann"} if number % 3 else {"href": None},
             "priority": _priority_link(PRIORITIES[number % len(PRIORITIES)]),
         },
     }
+
+
+def _sort_key(field: str) -> Callable[[dict[str, Any]], Any]:
+    if field == "dueDate":
+        return lambda row: row.get("dueDate") or row["date"]
+    return lambda row: row[field]
 
 
 class FakeOpenProject:
@@ -74,6 +92,7 @@ class FakeOpenProject:
     def __init__(self, count: int = 2 * PAGE + 5):
         self.rows = [_work_package(number) for number in range(1, count + 1)]
         self.priorities = PRIORITIES
+        self.statuses = STATUSES
         self.max_page_size = 1000
         self.ignores_select = False
         self.errors: list[tuple[str, int, str]] = []
@@ -118,6 +137,8 @@ class FakeOpenProject:
                 raise OpenProjectAPIError(f"API Error {status}: {text}", text, status)
         if endpoint == "/priorities":
             return {"_embedded": {"elements": deepcopy(self.priorities)}}
+        if endpoint == "/statuses":
+            return {"_embedded": {"elements": deepcopy(self.statuses)}}
         return self._work_packages(parse_qs(endpoint.partition("?")[2]))
 
     def _rank(self, row: dict[str, Any]) -> int:
@@ -142,7 +163,7 @@ class FakeOpenProject:
 
     def _work_packages(self, query: dict[str, list[str]]) -> dict:
         size = min(int(query["pageSize"][0]), self.max_page_size)
-        if "groupBy" in query or "sortBy" in query:
+        if "groupBy" in query:
             self.on_side_query(next(self.side_queries))
         rows = self.rows
         for condition in json.loads(query.get("filters", ["[]"])[0]):
@@ -156,7 +177,7 @@ class FakeOpenProject:
                 }
                 rows = [r for r in rows if r["_links"]["priority"]["href"] in hrefs]
         for field, direction in reversed(json.loads(query.get("sortBy", ["[]"])[0])):
-            rows = sorted(rows, key=lambda r: r[field], reverse=direction == "desc")
+            rows = sorted(rows, key=_sort_key(field), reverse=direction == "desc")
         if "groupBy" in query:
             rows = sorted(rows, key=self._rank)
         page = int(query["offset"][0])
@@ -510,12 +531,106 @@ async def test_a_server_that_ignores_select_needs_no_second_list(api, tool):
     assert api.full_lists == []
 
 
-async def test_recently_created_work_packages_are_listed_newest_first(api):
-    text = await list_work_packages_created_recently(page_size=PAGE)
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        (list_work_packages, {"active_only": False}),
+        (list_work_packages, {"status_ids": [1, 12, 14]}),
+        (list_work_packages, {"status_ids": [12], "overdue_only": True}),
+        (search_work_packages, {"query": "x", "active_only": False}),
+        (list_unassigned_work_packages, {"active_only": False}),
+        (list_work_packages_created_recently, {"active_only": False}),
+        (list_high_priority_work_packages, {"active_only": False}),
+        (list_work_packages_nearly_complete, {"active_only": False}),
+        (list_work_package_children, {"work_package_id": 1}),
+    ],
+)
+async def test_the_statuses_say_what_is_closed(api, tool, arguments):
+    text = await tool(**arguments, page_size=PAGE)
+
+    shown = set(re.findall(r"^\*\*Status\*\*: (.+)$", text, re.M))
+    assert {"Rejected (CLOSED)", "Closed (CLOSED)", "Not done", "New"} <= shown
+    assert "Rejected" not in shown
+    assert api.requests.count("/statuses") == 1
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        list_work_packages,
+        list_unassigned_work_packages,
+        list_work_packages_created_recently,
+        list_high_priority_work_packages,
+        list_work_packages_nearly_complete,
+        list_overdue_work_packages,
+        list_work_packages_due_soon,
+    ],
+)
+async def test_a_list_of_open_work_does_not_read_the_statuses(api, tool):
+    text = await tool(page_size=PAGE)
+
+    assert "/statuses" not in api.requests
+    assert "(CLOSED)" not in text
+
+
+async def test_a_status_that_the_user_cannot_read_is_not_shown_as_open(api):
+    api.statuses = [status for status in STATUSES if status["name"] != "Rejected"]
+
+    text = await list_work_packages(active_only=False, page_size=PAGE)
+
+    shown = set(re.findall(r"^\*\*Status\*\*: (.+)$", text, re.M))
+    assert "Rejected (open or closed: unknown)" in shown
+    assert {"Closed (CLOSED)", "New"} <= shown
+
+
+async def test_a_list_fails_if_the_statuses_cannot_be_read(api):
+    api.refuse("/statuses", 403, "no access")
+
+    text = await list_work_packages(active_only=False, page_size=PAGE)
+
+    assert text.startswith("❌ Error: Failed to list work packages: API Error 403")
+
+
+def _due(row: dict[str, Any]) -> str:
+    return row.get("dueDate") or row["date"]
+
+
+@pytest.mark.parametrize("limited_rows", [True, False])
+@pytest.mark.parametrize(
+    ("tool", "rank", "last_first"),
+    [
+        (list_overdue_work_packages, _due, False),
+        (list_work_packages_due_soon, _due, False),
+        (list_work_packages_created_recently, lambda row: row["createdAt"], True),
+        (list_work_packages_nearly_complete, lambda row: row["percentageDone"], True),
+    ],
+)
+async def test_the_first_page_holds_the_first_of_all_matches(
+    api, tool, rank, last_first, limited_rows
+):
+    if not limited_rows:
+        api.refuse("select=total,count", 400, "no select")
+    api.rows[-1]["createdAt"] = "2026-03-02T10:00:00.000Z"
+
+    text = await tool(page_size=PAGE)
 
     shown = [int(number) for number in re.findall(r"^### \S+ #(\d+):", text, re.M)]
-    created = {row["id"]: row["createdAt"] for row in api.rows[:PAGE]}
-    assert shown == sorted(created, key=lambda i: created[i], reverse=True)
+    in_order = sorted(api.rows, key=rank, reverse=last_first)
+    assert shown == [row["id"] for row in in_order[:PAGE]]
+
+
+@pytest.mark.parametrize("limited_rows", [True, False])
+async def test_a_milestone_is_due_on_its_date(api, limited_rows):
+    if not limited_rows:
+        api.refuse("select=total,count", 400, "no select")
+    api.rows = [api.rows[6]]
+    assert "dueDate" not in api.rows[0]
+
+    assert re.search(
+        r"Due: 2026-02-01 ⚠️ \*\*\d+ days overdue", await list_overdue_work_packages()
+    )
+    assert "  Due: 2026-02-01\n" in await list_work_packages()
+    assert "**Due**: 2026-02-01 " in format_work_package_detail(api.rows[0], {}, [], [])
 
 
 async def test_an_empty_list_has_no_second_list_request(api):
@@ -544,6 +659,7 @@ async def test_a_past_time_is_read_from_full_rows(api):
 async def test_nearly_complete_reads_the_percentage_from_full_rows(api):
     text = await list_work_packages_nearly_complete(page_size=PAGE)
 
-    assert f"#{PAGE}: {PAGE}%" in text
+    last = len(api.rows)
+    assert f"#{last}: {last}%" in text
     assert len(api.requests) == 1
     assert len(api.full_lists) == 1

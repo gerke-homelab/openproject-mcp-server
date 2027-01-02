@@ -39,7 +39,7 @@ async def test_limited_rows_print_the_same_list_as_full_rows(
                 await client.get_work_packages(
                     filters=filters,
                     page_size=100,
-                    newest_first=True,
+                    sort_by=json.dumps([["createdAt", "desc"]]),
                     list_fields_only=list_fields_only,
                 )
             )["_embedded"]["elements"]
@@ -49,7 +49,9 @@ async def test_limited_rows_print_the_same_list_as_full_rows(
         assert [wp["id"] for wp in limited] == created[::-1]
         assert all("description" not in wp for wp in limited)
         assert all("description" in wp for wp in full)
-        assert format_work_package_list(limited) == format_work_package_list(full)
+        assert format_work_package_list(limited, None) == format_work_package_list(
+            full, None
+        )
     finally:
         for wp_id in created:
             await client.delete_work_package(wp_id)

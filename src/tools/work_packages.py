@@ -26,6 +26,7 @@ from src.utils.dates import IsoDate
 from src.utils.formatting import (
     change_texts,
     comment_text,
+    due_date_of,
     format_error,
     format_failure,
     format_incomplete,
@@ -38,6 +39,7 @@ from src.utils.formatting import (
 from src.utils.hal import activity_author, embedded_resources, resolve_user_names
 from src.utils.id_filters import IdList, id_filter
 from src.utils.list_details import read_row_details
+from src.utils.list_fields import with_closed_states
 
 logger = logging.getLogger(__name__)
 
@@ -449,12 +451,16 @@ async def list_work_packages(
         if err := validate_pagination(offset, page_size, details):
             return err
 
-        result = await client.get_work_packages(
-            project_id=project_id,
-            filters=filters,
-            offset=offset,
-            page_size=page_size,
-            list_fields_only=not details,
+        result, closed = await with_closed_states(
+            client,
+            client.get_work_packages(
+                project_id=project_id,
+                filters=filters,
+                offset=offset,
+                page_size=page_size,
+                list_fields_only=not details,
+            ),
+            open_only=not status_filter and (overdue_only or active_only),
         )
 
         work_packages = result.get("_embedded", {}).get("elements", [])
@@ -463,6 +469,7 @@ async def list_work_packages(
         # Format response
         text = format_work_package_list(
             work_packages,
+            closed,
             details=await read_row_details(client, work_packages) if details else None,
         )
 
@@ -598,12 +605,16 @@ async def search_work_packages(
         if err := validate_pagination(offset, page_size):
             return err
 
-        result = await client.get_work_packages(
-            project_id=project_id,
-            filters=filters,
-            offset=offset,
-            page_size=page_size,
-            list_fields_only=True,
+        result, closed = await with_closed_states(
+            client,
+            client.get_work_packages(
+                project_id=project_id,
+                filters=filters,
+                offset=offset,
+                page_size=page_size,
+                list_fields_only=True,
+            ),
+            open_only=active_only,
         )
 
         work_packages = result.get("_embedded", {}).get("elements", [])
@@ -621,7 +632,7 @@ async def search_work_packages(
             )
 
         text = f"🔍 **Search Results for '{query}'**: Found {total} work package(s)\n\n"
-        text += format_work_package_list(work_packages)
+        text += format_work_package_list(work_packages, closed)
 
         text += format_page_footer(offset, page_size, len(work_packages), total)
 
@@ -671,8 +682,8 @@ async def _complete_create(
 
     if added.work_package.get("startDate"):
         text += f"**Start Date**: {added.work_package['startDate']}\n"
-    if added.work_package.get("dueDate"):
-        text += f"**Due Date**: {added.work_package['dueDate']}\n"
+    if due_date := due_date_of(added.work_package):
+        text += f"**Due Date**: {due_date}\n"
 
     return text + added.text
 
@@ -837,8 +848,8 @@ async def update_work_package(input: UpdateWorkPackageInput) -> str:
 
         if result.get("startDate"):
             details += f"**Start Date**: {result['startDate']}\n"
-        if result.get("dueDate"):
-            details += f"**Due Date**: {result['dueDate']}\n"
+        if due_date := due_date_of(result):
+            details += f"**Due Date**: {due_date}\n"
         if result.get("percentageDone") is not None:
             details += f"**Progress**: {result['percentageDone']}%\n"
 
@@ -1053,8 +1064,8 @@ async def assign_work_package(work_package_id: int, assignee_id: int) -> str:
         if "priority" in embedded:
             text += f"**Priority**: {embedded['priority'].get('name', 'Unknown')}\n"
 
-        if result.get("dueDate"):
-            text += f"**Due Date**: {result['dueDate']}\n"
+        if due_date := due_date_of(result):
+            text += f"**Due Date**: {due_date}\n"
 
         return text
 
@@ -1306,6 +1317,11 @@ async def get_work_package(work_package_id: int, all_comments: bool = False) -> 
 # ============================================================================
 
 
+_DUE_FIRST = json.dumps([["dueDate", "asc"], ["id", "asc"]])
+_NEWEST_FIRST = json.dumps([["createdAt", "desc"], ["id", "asc"]])
+_MOST_DONE_FIRST = json.dumps([["percentageDone", "desc"], ["id", "asc"]])
+
+
 def _due_before_today(current_day: date) -> dict[str, Any]:
     yesterday = current_day - timedelta(days=1)
     return {"dueDate": {"operator": "<>d", "values": ["", yesterday.isoformat()]}}
@@ -1383,6 +1399,7 @@ async def list_overdue_work_packages(
             filters=filters,
             page_size=page_size,
             list_fields_only=True,
+            sort_by=_DUE_FIRST,
         )
 
         work_packages = result.get("_embedded", {}).get("elements", [])
@@ -1393,7 +1410,7 @@ async def list_overdue_work_packages(
 
         # Calculate days overdue for each task
         for wp in work_packages:
-            due_date_str = wp.get("dueDate")
+            due_date_str = due_date_of(wp)
             if due_date_str:
                 try:
                     due_date = datetime.strptime(due_date_str, "%Y-%m-%d").date()
@@ -1404,12 +1421,9 @@ async def list_overdue_work_packages(
             else:
                 wp["_days_overdue"] = 0
 
-        # Sort by most overdue first
-        work_packages.sort(key=lambda w: w.get("_days_overdue", 0), reverse=True)
-
         # Format response
         text = f"⚠️ **Overdue Work Packages**: {total} task(s) past due date\n\n"
-        text += format_work_package_list(work_packages, show_days_overdue=True)
+        text += format_work_package_list(work_packages, None, show_days_overdue=True)
         text += format_incomplete(result)
 
         return text
@@ -1492,6 +1506,7 @@ async def list_work_packages_due_soon(
             filters=filters,
             page_size=page_size,
             list_fields_only=True,
+            sort_by=_DUE_FIRST,
         )
 
         work_packages = result.get("_embedded", {}).get("elements", [])
@@ -1502,7 +1517,7 @@ async def list_work_packages_due_soon(
 
         # Calculate days until due
         for wp in work_packages:
-            due_date_str = wp.get("dueDate")
+            due_date_str = due_date_of(wp)
             if due_date_str:
                 try:
                     due_date = datetime.strptime(due_date_str, "%Y-%m-%d").date()
@@ -1513,12 +1528,9 @@ async def list_work_packages_due_soon(
             else:
                 wp["_days_until"] = 999
 
-        # Sort by soonest first
-        work_packages.sort(key=lambda w: w.get("_days_until", 999))
-
         # Format response
         text = f"⏰ **Work Packages Due Soon**: {total} task(s) due in next {days} day(s)\n\n"
-        text += format_work_package_list(work_packages, show_days_until=True)
+        text += format_work_package_list(work_packages, None, show_days_until=True)
         text += format_incomplete(result)
 
         return text
@@ -1588,11 +1600,15 @@ async def list_unassigned_work_packages(
         if page_size < 1 or page_size > 100:
             return format_error("page_size must be between 1 and 100")
 
-        result = await client.get_work_packages(
-            project_id=project_id,
-            filters=filters,
-            page_size=page_size,
-            list_fields_only=True,
+        result, closed = await with_closed_states(
+            client,
+            client.get_work_packages(
+                project_id=project_id,
+                filters=filters,
+                page_size=page_size,
+                list_fields_only=True,
+            ),
+            open_only=active_only,
         )
 
         work_packages = result.get("_embedded", {}).get("elements", [])
@@ -1603,7 +1619,7 @@ async def list_unassigned_work_packages(
 
         # Format response
         text = f"👤 **Unassigned Work Packages**: {total} task(s) without assignee\n\n"
-        text += format_work_package_list(work_packages)
+        text += format_work_package_list(work_packages, closed)
 
         if total > page_size:
             text += (
@@ -1691,12 +1707,16 @@ async def list_work_packages_created_recently(
         if page_size < 1 or page_size > 100:
             return format_error("page_size must be between 1 and 100")
 
-        result = await client.get_work_packages(
-            project_id=project_id,
-            filters=filters,
-            page_size=page_size,
-            list_fields_only=True,
-            newest_first=True,
+        result, closed = await with_closed_states(
+            client,
+            client.get_work_packages(
+                project_id=project_id,
+                filters=filters,
+                page_size=page_size,
+                list_fields_only=True,
+                sort_by=_NEWEST_FIRST,
+            ),
+            open_only=active_only,
         )
 
         work_packages = result.get("_embedded", {}).get("elements", [])
@@ -1707,7 +1727,7 @@ async def list_work_packages_created_recently(
 
         # Format response
         text = f"🆕 **Recently Created Work Packages**: {total} task(s) created in last {days} day(s)\n\n"
-        text += format_work_package_list(work_packages)
+        text += format_work_package_list(work_packages, closed)
 
         if total > page_size:
             text += f"\n📄 Showing first {page_size} of {total} total\n"
@@ -1785,11 +1805,15 @@ async def list_high_priority_work_packages(
 
         filters = json.dumps(filters_list)
 
-        result = await client.get_work_packages(
-            project_id=project_id,
-            filters=filters,
-            page_size=page_size,
-            list_fields_only=True,
+        result, closed = await with_closed_states(
+            client,
+            client.get_work_packages(
+                project_id=project_id,
+                filters=filters,
+                page_size=page_size,
+                list_fields_only=True,
+            ),
+            open_only=active_only,
         )
 
         work_packages = result.get("_embedded", {}).get("elements", [])
@@ -1802,7 +1826,7 @@ async def list_high_priority_work_packages(
         text = f"🔴 **High Priority Work Packages**: {total} task(s)\n\n"
         names = ", ".join(f"{p['name']} (ID {p['id']})" for p in high)
         text += f"**Priorities**: {names}\n\n"
-        text += format_work_package_list(work_packages)
+        text += format_work_package_list(work_packages, closed)
 
         if total > page_size:
             text += f"\n📄 Showing first {page_size} of {total} total\n"
@@ -1881,8 +1905,15 @@ async def list_work_packages_nearly_complete(
         if page_size < 1 or page_size > 100:
             return format_error("page_size must be between 1 and 100")
 
-        result = await client.get_work_packages(
-            project_id=project_id, filters=filters, page_size=page_size
+        result, closed = await with_closed_states(
+            client,
+            client.get_work_packages(
+                project_id=project_id,
+                filters=filters,
+                page_size=page_size,
+                sort_by=_MOST_DONE_FIRST,
+            ),
+            open_only=active_only,
         )
 
         work_packages = result.get("_embedded", {}).get("elements", [])
@@ -1891,12 +1922,9 @@ async def list_work_packages_nearly_complete(
         if not work_packages:
             return f"✅ No work packages with ≥{min_percentage}% completion found!"
 
-        # Sort by percentage done (highest first)
-        work_packages.sort(key=lambda w: w.get("percentageDone", 0), reverse=True)
-
         # Format response
         text = f"📊 **Nearly Complete Work Packages**: {total} task(s) ≥{min_percentage}% done\n\n"
-        text += format_work_package_list(work_packages)
+        text += format_work_package_list(work_packages, closed)
 
         # Add completion percentages in summary
         if work_packages:

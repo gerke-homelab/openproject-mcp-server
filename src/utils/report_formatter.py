@@ -3,7 +3,7 @@
 from typing import Any
 
 from src.utils import dates
-from src.utils.formatting import duration_hours, format_relation_for
+from src.utils.formatting import due_date_of, duration_hours, format_relation_for
 from src.utils.hal import link_target
 
 RAW_ITEMS_LIMIT = 20
@@ -205,7 +205,7 @@ def format_work_package_row(wp: dict) -> str:
     assignee_name = link_target(wp, "assignee").title or "Unassigned"
 
     # Get dates
-    due_date = wp.get("dueDate", "N/A")
+    due_date = due_date_of(wp)
     updated_at = wp.get("updatedAt", "")
     updated_date = dates.local_date(updated_at).isoformat() if updated_at else "N/A"
 
@@ -404,7 +404,7 @@ def format_weekly_report_markdown(
     if next_week_wps:
         for i, wp in enumerate(next_week_wps, 1):
             assignee = link_target(wp, "assignee").title or "Unassigned"
-            due_date = wp.get("dueDate", "TBD")
+            due_date = due_date_of(wp) or "TBD"
             report.append(
                 f"{i}. #{wp.get('id')} {wp.get('subject', 'N/A')} ({assignee} - ETA: {due_date})"
             )

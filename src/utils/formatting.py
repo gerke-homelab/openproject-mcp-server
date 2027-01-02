@@ -15,6 +15,7 @@ __all__ = [
     "change_texts",
     "comment_text",
     "comments_by_age",
+    "due_date_of",
     "duration_hours",
     "format_error",
     "format_failure",
@@ -262,8 +263,14 @@ def format_project_list(projects: list[dict]) -> str:
     return text
 
 
+def due_date_of(work_package: dict[str, Any]) -> str | None:
+    """Return the due date, which is ``date`` in a milestone."""
+    return work_package.get("dueDate") or work_package.get("date")
+
+
 def format_work_package_list(
     work_packages: list[dict],
+    closed_states: dict[str, bool] | None,
     show_days_overdue: bool = False,
     show_days_until: bool = False,
     details: dict[int, str] | None = None,
@@ -272,6 +279,8 @@ def format_work_package_list(
 
     Args:
         work_packages: List of work package dictionaries from API
+        closed_states: If a status counts as closed, by status ID; None if all
+            rows are open
         show_days_overdue: If True, show how many days overdue each task is (for overdue filter)
         show_days_until: If True, show how many days until due (for due soon filter)
         details: More lines for each row, by work package ID
@@ -291,19 +300,17 @@ def format_work_package_list(
         embedded = wp.get("_embedded", {})
         links = wp.get("_links", {})
 
-        # Get status - try _embedded first, then _links as fallback
-        status_data = embedded.get("status", {})
-        if not status_data or not status_data.get("name"):
-            # Fallback: try getting from _links
-            status_link = links.get("status", {})
-            status_name = status_link.get("title", "Unknown")
-            is_closed = "closed" in status_name.lower() or "done" in status_name.lower()
-        else:
-            status_name = status_data.get("name", "Unknown")
-            is_closed = status_data.get("isClosed", False)
+        status = link_target(wp, "status")
+        status_name = status.title or "Unknown"
 
         # Status emoji indicator
-        if is_closed:
+        is_closed = (
+            False if closed_states is None else closed_states.get(status.id or "")
+        )
+        if is_closed is None:
+            status_emoji = "⚪"
+            status_label = f"{status_name} (open or closed: unknown)"
+        elif is_closed:
             status_emoji = "✅"
             status_label = f"{status_name} (CLOSED)"
         elif "progress" in status_name.lower():
@@ -362,9 +369,7 @@ def format_work_package_list(
         # Date fields with enhanced display for overdue/due soon
         if wp.get("startDate"):
             text += f"  Start: {wp['startDate']}\n"
-        if wp.get("dueDate"):
-            due_date = wp["dueDate"]
-
+        if due_date := due_date_of(wp):
             # Show days overdue if requested
             if show_days_overdue and "_days_overdue" in wp:
                 days = wp["_days_overdue"]
@@ -479,7 +484,7 @@ def format_work_package_detail(
 
     # --- Dates / progress ---
     start_date = wp.get("startDate", "—") or "—"
-    due_date = wp.get("dueDate", "—") or "—"
+    due_date = due_date_of(wp) or "—"
     pct_done = wp.get("percentageDone", 0)
 
     # Header
