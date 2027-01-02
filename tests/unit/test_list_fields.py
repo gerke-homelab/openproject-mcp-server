@@ -36,10 +36,21 @@ PRIORITIES: list[dict[str, Any]] = [
     {"id": 9, "name": "High", "position": 3, "isActive": True},
     {"id": 10, "name": "Immediate", "position": 4, "isActive": True},
 ]
-STATUSES = ["New", "In progress", "Rejected", "Closed", "Blocked", "On hold"]
+STATUSES: list[dict[str, Any]] = [
+    {"id": 1, "name": "New", "isClosed": False},
+    {"id": 7, "name": "In progress", "isClosed": False},
+    {"id": 14, "name": "Rejected", "isClosed": True},
+    {"id": 12, "name": "Closed", "isClosed": True},
+    {"id": 15, "name": "Blocked", "isClosed": False},
+    {"id": 16, "name": "Not done", "isClosed": False},
+]
 COLLECTION_FIELDS = {"total", "count", "pageSize", "offset"}
 LINKS = {"status", "type", "assignee", "project", "author", "responsible"}
 PROPERTIES = {"id", "subject", "startDate", "dueDate", "date"}
+
+
+def _status_link(status: dict[str, Any]) -> dict[str, str]:
+    return {"href": f"/api/v3/statuses/{status['id']}", "title": status["name"]}
 
 
 def _priority_link(priority: dict[str, Any]) -> dict[str, str]:
@@ -61,7 +72,7 @@ def _work_package(number: int) -> dict[str, Any]:
         "createdAt": f"2026-03-01T10:00:{(number * 37) % 60:02}.000Z",
         **dates,
         "_links": {
-            "status": {"title": STATUSES[number % len(STATUSES)]},
+            "status": _status_link(STATUSES[number % len(STATUSES)]),
             "type": {"title": "Milestone" if number % 7 == 0 else "Task"},
             "assignee": {"title": "Ann"} if number % 3 else {"href": None},
             "priority": _priority_link(PRIORITIES[number % len(PRIORITIES)]),
@@ -125,6 +136,8 @@ class FakeOpenProject:
                 raise OpenProjectAPIError(f"API Error {status}: {text}", text, status)
         if endpoint == "/priorities":
             return {"_embedded": {"elements": deepcopy(self.priorities)}}
+        if endpoint == "/statuses":
+            return {"_embedded": {"elements": deepcopy(STATUSES)}}
         return self._work_packages(parse_qs(endpoint.partition("?")[2]))
 
     def _rank(self, row: dict[str, Any]) -> int:
@@ -515,6 +528,55 @@ async def test_a_server_that_ignores_select_needs_no_second_list(api, tool):
 
     assert len([r for r in api.lists if "select=total,count" in r]) == 1
     assert api.full_lists == []
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        (list_work_packages, {"active_only": False}),
+        (list_work_packages, {"status_ids": [1, 12, 14]}),
+        (search_work_packages, {"query": "x", "active_only": False}),
+        (list_unassigned_work_packages, {"active_only": False}),
+        (list_work_packages_created_recently, {"active_only": False}),
+        (list_high_priority_work_packages, {"active_only": False}),
+        (list_work_packages_nearly_complete, {"active_only": False}),
+        (list_work_package_children, {"work_package_id": 1}),
+    ],
+)
+async def test_the_statuses_say_what_is_closed(api, tool, arguments):
+    text = await tool(**arguments, page_size=PAGE)
+
+    shown = set(re.findall(r"^\*\*Status\*\*: (.+)$", text, re.M))
+    assert {"Rejected (CLOSED)", "Closed (CLOSED)", "Not done", "New"} <= shown
+    assert "Rejected" not in shown
+    assert api.requests.count("/statuses") == 1
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        list_work_packages,
+        list_unassigned_work_packages,
+        list_work_packages_created_recently,
+        list_high_priority_work_packages,
+        list_work_packages_nearly_complete,
+        list_overdue_work_packages,
+        list_work_packages_due_soon,
+    ],
+)
+async def test_a_list_of_open_work_does_not_read_the_statuses(api, tool):
+    text = await tool(page_size=PAGE)
+
+    assert "/statuses" not in api.requests
+    assert "(CLOSED)" not in text
+
+
+async def test_a_list_fails_if_the_closed_state_is_not_known(api):
+    api.refuse("/statuses", 403, "no access")
+
+    text = await list_work_packages(active_only=False, page_size=PAGE)
+
+    assert text.startswith("❌ Error: Failed to list work packages: API Error 403")
 
 
 def _due(row: dict[str, Any]) -> str:

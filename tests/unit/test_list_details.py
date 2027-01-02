@@ -82,6 +82,8 @@ class FakeOpenProject:
                     for source, target in self.blocks
                 ]
             )
+        if path == "/statuses":
+            return self._collection([{"id": 1, "name": "New", "isClosed": False}])
         sent = json.loads(parse_qs(query)["filters"][0])
         conditions = {name: value for item in sent for name, value in item.items()}
         if "id" in conditions:

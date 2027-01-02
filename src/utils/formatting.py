@@ -270,6 +270,7 @@ def due_date_of(work_package: dict[str, Any]) -> str | None:
 
 def format_work_package_list(
     work_packages: list[dict],
+    closed_status_ids: frozenset[str],
     show_days_overdue: bool = False,
     show_days_until: bool = False,
     details: dict[int, str] | None = None,
@@ -278,6 +279,7 @@ def format_work_package_list(
 
     Args:
         work_packages: List of work package dictionaries from API
+        closed_status_ids: IDs of the statuses that count as closed
         show_days_overdue: If True, show how many days overdue each task is (for overdue filter)
         show_days_until: If True, show how many days until due (for due soon filter)
         details: More lines for each row, by work package ID
@@ -297,19 +299,11 @@ def format_work_package_list(
         embedded = wp.get("_embedded", {})
         links = wp.get("_links", {})
 
-        # Get status - try _embedded first, then _links as fallback
-        status_data = embedded.get("status", {})
-        if not status_data or not status_data.get("name"):
-            # Fallback: try getting from _links
-            status_link = links.get("status", {})
-            status_name = status_link.get("title", "Unknown")
-            is_closed = "closed" in status_name.lower() or "done" in status_name.lower()
-        else:
-            status_name = status_data.get("name", "Unknown")
-            is_closed = status_data.get("isClosed", False)
+        status = link_target(wp, "status")
+        status_name = status.title or "Unknown"
 
         # Status emoji indicator
-        if is_closed:
+        if status.id in closed_status_ids:
             status_emoji = "✅"
             status_label = f"{status_name} (CLOSED)"
         elif "progress" in status_name.lower():

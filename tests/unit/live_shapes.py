@@ -129,6 +129,8 @@ def paged_server(
 
     async def fake_request(method, endpoint, data=None):
         requests.append(endpoint)
+        if endpoint == "/statuses":
+            return {"_embedded": {"elements": []}}
         if max_page_size is None:
             everything = [make(i) for i in range(total)]
             return {

@@ -11,6 +11,7 @@ from src.utils.formatting import (
     validate_pagination,
 )
 from src.utils.list_details import read_row_details
+from src.utils.list_fields import with_closed_statuses
 
 
 @tracked_tool(
@@ -116,11 +117,15 @@ async def list_work_package_children(
 
         client = get_client()
 
-        result = await client.list_work_package_children(
-            parent_id=work_package_id,
-            offset=offset,
-            page_size=page_size,
-            list_fields_only=not details,
+        result, closed = await with_closed_statuses(
+            client,
+            client.list_work_package_children(
+                parent_id=work_package_id,
+                offset=offset,
+                page_size=page_size,
+                list_fields_only=not details,
+            ),
+            open_only=False,
         )
 
         children = result.get("_embedded", {}).get("elements", [])
@@ -132,6 +137,7 @@ async def list_work_package_children(
         text = f"✅ **Children of Work Package #{work_package_id}:**\n\n"
         text += format_work_package_list(
             children,
+            closed,
             details=await read_row_details(client, children) if details else None,
         )
 

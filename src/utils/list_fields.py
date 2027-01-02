@@ -3,12 +3,13 @@
 import asyncio
 import json
 import logging
+from collections.abc import Coroutine
 from typing import Any
 from urllib.parse import quote
 
 from src.utils.concurrency import started, without_repeats
 
-__all__ = ["read_list_page"]
+__all__ = ["read_list_page", "with_closed_statuses"]
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +73,24 @@ async def read_list_page(
             logger.warning("Reading full work packages, a side query failed: %r", e)
             return None
     return page
+
+
+async def with_closed_statuses(
+    client: Any, page: Coroutine[Any, Any, dict[str, Any]], open_only: bool
+) -> tuple[dict[str, Any], frozenset[str]]:
+    """Read a page of work packages, and the IDs of the statuses that mean closed.
+
+    The rows of a list do not say if their status is closed. With ``open_only``,
+    the page has no closed work, and the statuses are not read.
+    """
+    if open_only:
+        return await page, frozenset()
+    async with started(client.get_statuses()) as read_statuses:
+        result = await page
+        if not result.get("_embedded", {}).get("elements"):
+            return result, frozenset()
+        statuses = (await read_statuses())["_embedded"]["elements"]
+    return result, frozenset(str(s["id"]) for s in statuses if s["isClosed"])
 
 
 async def _read_priorities(

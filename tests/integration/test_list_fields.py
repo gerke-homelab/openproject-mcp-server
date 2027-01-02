@@ -49,7 +49,9 @@ async def test_limited_rows_print_the_same_list_as_full_rows(
         assert [wp["id"] for wp in limited] == created[::-1]
         assert all("description" not in wp for wp in limited)
         assert all("description" in wp for wp in full)
-        assert format_work_package_list(limited) == format_work_package_list(full)
+        assert format_work_package_list(
+            limited, frozenset()
+        ) == format_work_package_list(full, frozenset())
     finally:
         for wp_id in created:
             await client.delete_work_package(wp_id)
