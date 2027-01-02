@@ -14,7 +14,7 @@ import pytest
 from live_shapes import collection, paged_server, time_entry
 from tool_failure import failure
 
-from src.client import OpenProjectAPIError
+from src.client import OpenProjectAPIError, OpenProjectError
 from src.tools.time_entries import (
     CreateTimeEntryInput,
     UpdateTimeEntryInput,
@@ -139,8 +139,8 @@ async def test_standard_activities_are_given_if_the_list_does_not_exist():
     "error",
     [
         OpenProjectAPIError("API Error 403: no permission", "", 403),
-        RuntimeError("API Error 500: request 404"),
-        ConnectionError("no connection"),
+        OpenProjectError("API Error 500: request 404"),
+        OpenProjectError("no connection"),
     ],
 )
 async def test_standard_activities_do_not_hide_an_error(error):

@@ -6,6 +6,7 @@ from typing import Any, ClassVar, Literal
 from fastmcp.exceptions import ToolError
 from pydantic import Field
 
+from src.client import OpenProjectError
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ClearableInput, ToolInput
@@ -313,7 +314,7 @@ async def add_subproject(input: AddSubprojectInput) -> str:
         # Validate parent project exists and is active
         try:
             parent_project = await client.get_project(input.parent_id)
-        except Exception as e:
+        except OpenProjectError as e:
             raise ToolError(
                 f"Parent project #{input.parent_id} not found or inaccessible: {e!s}"
             ) from e
@@ -364,7 +365,7 @@ async def get_subprojects(parent_id: int) -> str:
         async with started(client.get_subprojects(parent_id)) as read_children:
             try:
                 parent_project = await client.get_project(parent_id)
-            except Exception as e:
+            except OpenProjectError as e:
                 raise ToolError(f"Parent project #{parent_id} not found: {e!s}") from e
             result = await read_children()
         subprojects = result.get("_embedded", {}).get("elements", [])

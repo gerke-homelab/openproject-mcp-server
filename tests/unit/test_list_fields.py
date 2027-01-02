@@ -14,7 +14,7 @@ from aiohttp import web
 from tool_failure import failure
 
 from src import server
-from src.client import OpenProjectAPIError, OpenProjectClient
+from src.client import OpenProjectAPIError, OpenProjectClient, OpenProjectError
 from src.tools.hierarchy import list_work_package_children
 from src.tools.work_packages import (
     list_high_priority_work_packages,
@@ -134,7 +134,7 @@ class FakeOpenProject:
         for part, status, text in self.errors:
             if part in endpoint:
                 if status == 429:
-                    raise Exception(f"API Error 429: {text}")
+                    raise OpenProjectError(f"API Error 429: {text}")
                 raise OpenProjectAPIError(f"API Error {status}: {text}", text, status)
         if endpoint == "/priorities":
             return {"_embedded": {"elements": deepcopy(self.priorities)}}

@@ -294,7 +294,9 @@ async def test_session_that_cannot_open_gives_an_error_and_leaves_no_request():
     ):
         text = await failure(get_work_package(929))
 
-    assert "Failed to get work package #929: no free socket" in text
+    assert (
+        "Tried to get work package #929, and stopped at an unexpected OSError" in text
+    )
     assert [r for r in requests if getcoroutinestate(r) == CORO_CREATED] == []
 
 

@@ -28,7 +28,7 @@ from pydantic import AnyHttpUrl
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from src.client import OpenProjectClient
+from src.client import OpenProjectClient, OpenProjectError
 from src.config import DATA_DIR, OIDC_ISSUER, ConfigurationError, HttpSettings
 from src.github_actions import GITHUB_ISSUER, GitHubActionsVerifier
 from src.log_format import use_one_format
@@ -48,7 +48,7 @@ LOG_IN_AGAIN = (
 )
 
 
-class SignInError(Exception):
+class SignInError(OpenProjectError):
     """The caller has no usable login, or the login setup is wrong."""
 
 

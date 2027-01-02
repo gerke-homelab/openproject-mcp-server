@@ -6,7 +6,12 @@ import pytest
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
-from src.client import OpenProjectAPIError, UnconfirmedWriteError, ValueNotStoredError
+from src.client import (
+    OpenProjectAPIError,
+    OpenProjectError,
+    UnconfirmedWriteError,
+    ValueNotStoredError,
+)
 from src.server import mcp
 from src.tool_registry import all_tools
 from src.utils.tool_errors import tool_errors
@@ -129,6 +134,7 @@ async def test_refused_argument_is_an_error_result(
     ("error", "message"),
     [
         (ValueError("bad"), "Failed to add it: bad"),
+        (OpenProjectError("Timeout"), "Failed to add it: Timeout"),
         (UnconfirmedWriteError("No answer."), "Tried to add it. No answer."),
         (ValueNotStoredError("It was created, but.", {}), "It was created, but."),
         (ToolError("Nothing to add"), "Nothing to add"),
@@ -141,7 +147,17 @@ def test_error_says_what_was_tried_and_keeps_its_cause(error, message):
     assert error in (caught.value, caught.value.__cause__)
 
 
-async def test_unexpected_exception_does_not_show_its_text():
+def test_defect_in_a_tool_goes_to_the_log_and_not_to_the_caller(caplog):
+    with pytest.raises(ToolError) as caught, tool_errors("add it"):
+        {}["internal detail"]
+    text = str(caught.value)
+    assert text.startswith("Tried to add it, and stopped at an unexpected KeyError.")
+    assert "before you repeat it" in text
+    assert "internal detail" not in text
+    assert "KeyError: 'internal detail'" in caplog.text
+
+
+async def test_exception_outside_the_tool_does_not_show_its_text():
     tool = await mcp.get_tool("list_capabilities")
 
     def fail(*args: Any, **kwargs: Any) -> None:

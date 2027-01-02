@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest
 from tool_failure import failure
 
-from src.client import OpenProjectAPIError
+from src.client import OpenProjectAPIError, OpenProjectError
 from src.tools.custom_actions import (
     execute_custom_action,
     get_custom_action,
@@ -36,7 +36,7 @@ async def test_list_custom_actions_empty():
     [
         (OpenProjectAPIError("API Error 404: Not found", "", 404), True),
         (OpenProjectAPIError("API Error 403: request 84041", "", 403), False),
-        (ConnectionError("Cannot connect to port 4040"), False),
+        (OpenProjectError("Cannot connect to port 4040"), False),
     ],
 )
 async def test_only_a_missing_endpoint_is_called_missing(error, is_missing):
@@ -118,7 +118,7 @@ async def test_execute_custom_action_error():
     with patch("src.tools.custom_actions.get_client") as mock_get_client:
         mock_client = AsyncMock()
         mock_client.execute_custom_action = AsyncMock(
-            side_effect=Exception("Action not applicable to current status")
+            side_effect=OpenProjectError("Action not applicable to current status")
         )
         mock_get_client.return_value = mock_client
         result = await failure(execute_custom_action(1, 46))

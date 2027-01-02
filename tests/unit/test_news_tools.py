@@ -15,6 +15,8 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from tool_failure import failure
 
+from src.client import OpenProjectError
+
 # Add project root to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -295,7 +297,7 @@ async def test_tools_with_mocks():
     # Test 3.7: Error handling
     with patch("src.tools.news.get_client") as mock_get_client:
         mock_client = AsyncMock()
-        mock_client.get_news = AsyncMock(side_effect=Exception("API Error"))
+        mock_client.get_news = AsyncMock(side_effect=OpenProjectError("API Error"))
         mock_get_client.return_value = mock_client
 
         result = await failure(list_news())

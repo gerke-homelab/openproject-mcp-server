@@ -12,6 +12,7 @@ from tool_failure import failure
 from src.client import (
     OpenProjectAPIError,
     OpenProjectClient,
+    OpenProjectError,
     UnconfirmedWriteError,
 )
 from src.server import mcp
@@ -253,7 +254,7 @@ async def test_unknown_relation_target_is_named_and_writes_nothing(
     "answers",
     [
         {"GET /work_packages": OpenProjectAPIError("API Error 401: key", "", 401)},
-        {"GET /work_packages": Exception("API Error 503: down")},
+        {"GET /work_packages": OpenProjectError("API Error 503: down")},
         {
             "GET /work_packages": OpenProjectAPIError("API Error 400: filter", "", 400),
             "GET /work_packages/12": OpenProjectAPIError(
@@ -336,8 +337,8 @@ async def test_refused_relation_keeps_the_work_package_and_the_next_relation():
     "error",
     [
         UNKNOWN,
-        Exception("Timeout accessing /relations"),
-        Exception("API Error 429: too many requests"),
+        OpenProjectError("Timeout accessing /relations"),
+        OpenProjectError("API Error 429: too many requests"),
         TimeoutError("the time limit of this call is over"),
     ],
 )
@@ -541,7 +542,7 @@ async def test_create_answer_without_an_id_sends_no_relation():
 
 
 async def test_failed_create_sends_no_relation():
-    server = FakeServer(**{CREATE: Exception("API Error 422")})
+    server = FakeServer(**{CREATE: OpenProjectError("API Error 422")})
     text = await failure(
         server.run(
             create_work_package, _create(relations=[{"type": "blocks", "to_id": 12}])
@@ -575,7 +576,9 @@ async def test_comment_is_not_offered_alone_after_a_refused_update():
     assert "add_work_package_comment" not in text
 
 
-@pytest.mark.parametrize("answer", [UNKNOWN, {"id": 42, "subject": "old"}])
+@pytest.mark.parametrize(
+    "answer", [UNKNOWN, {"id": 42, "subject": "old"}, KeyError("a defect")]
+)
 async def test_update_that_is_possibly_done_gives_the_call_for_the_comment(answer):
     server = FakeServer(**{UPDATE: answer})
     text = await failure(

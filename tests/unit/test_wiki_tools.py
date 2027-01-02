@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from tool_failure import failure
 
+from src.client import OpenProjectError
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -48,7 +50,7 @@ async def test_get_wiki_page_found():
 async def test_get_wiki_page_error():
     mock = MagicMock()
     mock.get_wiki_page_by_id = AsyncMock(
-        side_effect=Exception("API Error 404: Not Found")
+        side_effect=OpenProjectError("API Error 404: Not Found")
     )
     with patch.dict(
         os.environ,

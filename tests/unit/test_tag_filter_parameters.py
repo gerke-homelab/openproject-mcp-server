@@ -12,6 +12,7 @@ from src.tool_registry import all_tools
 PROBE = """
 import asyncio, json
 from fastmcp import Client
+from src.client import OpenProjectError
 from src.server import allows_tool, mcp
 from src.tool_registry import all_tools
 
@@ -30,7 +31,7 @@ CALLS = {
 
 class NoClient:
     def __getattr__(self, name):
-        raise RuntimeError("reached the client")
+        raise OpenProjectError("reached the client")
 
 async def main():
     import src.tools.work_packages as module

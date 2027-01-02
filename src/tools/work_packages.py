@@ -14,7 +14,6 @@ from pydantic_core import CoreSchema
 
 from src.client import (
     OpenProjectClient,
-    UnconfirmedWriteError,
     ValueNotStoredError,
 )
 from src.server import allows_tool, get_client
@@ -39,7 +38,7 @@ from src.utils.hal import activity_author, embedded_resources, resolve_user_name
 from src.utils.id_filters import IdList, id_filter
 from src.utils.list_details import read_row_details
 from src.utils.list_fields import with_closed_states
-from src.utils.tool_errors import describe_failure, tool_errors
+from src.utils.tool_errors import describe_failure, tool_errors, wrote_nothing
 
 logger = logging.getLogger(__name__)
 
@@ -757,10 +756,11 @@ async def create_work_package(input: CreateWorkPackageInput) -> str:
         except ToolError:
             raise
         except Exception as e:
+            logger.error("Could not read an answer after a create", exc_info=e)
             raise ToolError(
                 f"Work package #{result['id']} was created. Do not repeat "
                 f"create_work_package. A later answer from OpenProject was not "
-                f"readable ({type(e).__name__}: {e}). Check the work package and its "
+                f"readable ({type(e).__name__}). Check the work package and its "
                 f"relations with get_work_package, then add only what is missing."
             ) from e
 
@@ -881,11 +881,11 @@ async def update_work_package(input: UpdateWorkPackageInput) -> str:
         text = describe_failure("update work package", e)
         if input.comment:
             text += "\n\nThe comment was not added. "
-            if isinstance(e, (ValueNotStoredError, UnconfirmedWriteError)):
+            if wrote_nothing(e):
+                text += "Repeat the update together with the comment."
+            else:
                 call = _comment_call(input.work_package_id, input.comment)
                 text += f"If you do not repeat the update, {call}"
-            else:
-                text += "Repeat the update together with the comment."
         raise ToolError(text) from e
 
 
