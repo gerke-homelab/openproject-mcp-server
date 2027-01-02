@@ -1343,7 +1343,7 @@ class OpenProjectClient:
         result = await self._request(
             "POST", f"/work_packages/{work_package_id}/activities", payload
         )
-        _verify_stored(result, {"comment": payload["comment"]}, "Comment", "created")
+        _verify_stored(result, payload, "Comment", "created")
         return result
 
     async def get_work_package_activities(self, work_package_id: int) -> dict:

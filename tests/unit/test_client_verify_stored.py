@@ -309,6 +309,29 @@ async def test_comment_tools_report_a_text_that_was_not_stored(tool, outcome):
     assert "Failed to" not in text
 
 
+@pytest.mark.parametrize(
+    ("internal", "visibility"), [(False, "not internal"), (True, "internal")]
+)
+async def test_added_comment_is_proven_without_repeating_its_text(internal, visibility):
+    client, _ = _client(stored={"internal": internal})
+    with patch("src.tools.work_packages.get_client", return_value=client):
+        text = await add_work_package_comment(5, "A long report", internal)
+    assert text == (
+        "✅ Comment added to work package #5: "
+        f"activity #42, {visibility}, text stored as sent."
+    )
+
+
+@pytest.mark.parametrize("stored", [{"internal": False}, {"internal": ...}])
+async def test_internal_comment_that_is_stored_as_public_is_reported(stored):
+    client, _ = _client(stored=stored)
+    with patch("src.tools.work_packages.get_client", return_value=client):
+        text = await add_work_package_comment(5, "Private", internal=True)
+    assert "Comment #42 was created" in text
+    assert "internal: asked for True, stored" in text
+    assert "Failed to" not in text
+
+
 def _query(sort_by="updatedAt-desc", columns=("id",)):
     return {
         "_links": {
