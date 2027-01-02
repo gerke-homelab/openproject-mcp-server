@@ -18,7 +18,7 @@ from src.client import (
 )
 from src.server import allows_tool, get_client
 from src.tool_registry import tracked_tool
-from src.tools.relation_writes import NewRelation, add_relations
+from src.tools.relation_writes import NewRelation, _add_relations
 from src.tools.tool_input import ClearableInput, ToolInput
 from src.utils import dates
 from src.utils.concurrency import started
@@ -641,7 +641,7 @@ async def _complete_create(
     wp_id = result["id"]
     wp_subject = result.get("subject")
 
-    added = await add_relations(client, result, relations)
+    added = await _add_relations(client, result, relations)
     if not_stored:
         failure = format_failure("create work package", not_stored)
         return f"{failure}\n\n{added.text}".rstrip()
