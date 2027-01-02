@@ -5,6 +5,8 @@ import os
 import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -78,29 +80,6 @@ async def test_list_attachments_client():
         print("✅ PASSED: list_attachments client")
 
 
-async def test_upload_attachment_tool_invalid_container():
-    with patch.dict(
-        os.environ,
-        {
-            "OPENPROJECT_URL": "http://test.example.com",
-            "OPENPROJECT_API_KEY": "test-key",
-        },
-    ):
-        mock = _mock_client({"upload_attachment": {"id": 1, "fileName": "f.txt"}})
-        with patch("src.tools.attachments.get_client", return_value=mock):
-            from src.tools.attachments import UploadAttachmentInput, upload_attachment
-
-            inp = UploadAttachmentInput(
-                container_type="invalid_type",
-                container_id=5,
-                file_content_base64="aGVsbG8=",
-                filename="test.txt",
-            )
-            result = await upload_attachment(inp)
-            assert "error" in result.lower() or "invalid" in result.lower()
-            print("✅ PASSED: upload_attachment rejects invalid container_type")
-
-
 async def test_upload_attachment_tool_valid():
     import base64
 
@@ -153,3 +132,59 @@ async def test_list_attachments_tool():
             )
             assert "doc.pdf" in result
             print("✅ PASSED: list_attachments tool")
+
+
+async def _upload(content: str) -> tuple[str, AsyncMock]:
+    from src.tools.attachments import UploadAttachmentInput, upload_attachment
+
+    client = _mock_client({"upload_attachment": {"id": 1, "fileName": "f"}})
+    with patch("src.tools.attachments.get_client", return_value=client):
+        text = await upload_attachment(
+            UploadAttachmentInput(
+                container_type="work_packages",
+                container_id=5,
+                file_content_base64=content,
+                filename="f",
+            )
+        )
+    return text, client.upload_attachment
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "data:text/plain;base64,aGVsbG8gd29ybGQh",
+        "data:image/png;base64,aGVsbG8gd29ybGQh",
+        "-__--__--__--__-",
+        "aGVs!bG8=",
+        "aGVsbG8",
+        "aGVsbG8=\u00e9",
+    ],
+)
+async def test_content_that_is_not_base64_is_refused(content):
+    text, upload = await _upload(content)
+    assert text.startswith("❌")
+    assert "nothing was uploaded" in text
+    upload.assert_not_awaited()
+
+
+@pytest.mark.parametrize("content", ["aGVsbG8=", "aGVs\nbG8=\n", "aGVs\r\nbG8="])
+async def test_base64_with_line_breaks_keeps_every_byte(content):
+    text, upload = await _upload(content)
+    assert text.startswith("✅")
+    assert upload.await_args.kwargs["file_bytes"] == b"hello"
+
+
+@pytest.mark.parametrize("container", ["projects", "invalid_type"])
+async def test_a_target_without_attachments_is_refused(container):
+    from src.tools.attachments import UploadAttachmentInput
+
+    with pytest.raises(ValueError, match="'work_packages' or 'wiki_pages'"):
+        UploadAttachmentInput(
+            container_type=container,
+            container_id=5,
+            file_content_base64="aGVsbG8=",
+            filename="f",
+        )
+    with pytest.raises(ValueError, match="container_type must be one of"):
+        await _make_client().upload_attachment(container, 5, b"hello", "f")

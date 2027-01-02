@@ -120,13 +120,12 @@ Administration → Work packages → Custom actions → + Custom action:
 After saving, update `OPENPROJECT_CUSTOM_ACTION_ID` in `tests/integration/.env`
 with the ID from the URL (`/admin/custom_actions/<ID>/edit`).
 
-### 8. Fix attachments storage (for `test_attachment_lifecycle`)
+### 8. Attachment storage (for `test_an_uploaded_file_comes_back_unchanged`)
 
-If uploads return 500, the app's storage path is likely misconfigured:
-```bash
-docker exec <openproject-web-container> ls -la /app/attachments
-```
-The directory must exist and be writable by the app user.
+The test fails if an upload returns 500: OpenProject then cannot write to its
+attachment storage. Read the log of its web container for the cause. With
+storage on disk, the directory must exist and the app user must be able to write
+to it. With object storage, check the endpoint, the bucket and the credentials.
 
 ---
 
@@ -178,7 +177,7 @@ that stay there.
 | `SKIPPED — OPENPROJECT_BOT_API_KEY not set` | Bot token missing | Follow click-ops step 1 |
 | `SKIPPED — No budgets in test project` | No budget created | Follow click-ops step 5 |
 | `SKIPPED — GET /cost_types not in API spec` | Plugin-only endpoint | Permanent skip on standard installs |
-| Attachment upload 500 | Storage path not writable | Follow click-ops step 8 |
+| Attachment upload 500 | OpenProject cannot write to its storage | Follow click-ops step 8 |
 | `401 Unauthorized` | Wrong or expired API token | Re-generate and set `OPENPROJECT_API_KEY` |
 | `SKIPPED — ... Set OPENPROJECT_TEST_INSTANCE_WRITES=1` | The test changes data outside the test project | See "Tests that change data outside the test project" |
 | `Project 'mcp-test' not found` | Setup script not run | Run `scripts/setup_test_project.py` first |

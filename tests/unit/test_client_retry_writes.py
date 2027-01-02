@@ -653,7 +653,7 @@ class RemoteUser:
 
     async def send(self, method):
         if method == "UPLOAD":
-            return await self.client.upload_attachment("projects", 1, b"x", "a.txt")
+            return await self.client.upload_attachment("wiki_pages", 1, b"x", "a.txt")
         path = "/items" if method == "POST" else "/items/1"
         data = {"lockVersion": 0} if method in ("POST", "PATCH") else None
         return await self.client._request(method, path, data)

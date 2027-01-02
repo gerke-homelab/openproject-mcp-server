@@ -307,7 +307,7 @@ async def test_write_is_not_sent_again_if_the_wait_leaves_too_little_time():
     [
         (lambda c: c._request("GET", "/x"), 180),
         (lambda c: c._request("POST", "/x", {}), 300),
-        (lambda c: c.upload_attachment("projects", 1, b"data", "a.txt"), 300),
+        (lambda c: c.upload_attachment("wiki_pages", 1, b"data", "a.txt"), 300),
     ],
     ids=["read", "write", "upload"],
 )
