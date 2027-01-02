@@ -12,6 +12,7 @@ async def test_list_placeholder_users(client: OpenProjectClient) -> None:
     assert isinstance(result.get("_embedded", {}).get("elements", []), list)
 
 
+@pytest.mark.instance_writes("Creates a placeholder user and deletes it")
 async def test_placeholder_user_lifecycle(client: OpenProjectClient) -> None:
     created = await client.create_placeholder_user("MCP Integration Test Placeholder")
     ph_id = created.get("id")

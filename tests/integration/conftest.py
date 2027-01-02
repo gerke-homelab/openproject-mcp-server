@@ -24,6 +24,8 @@ from src.client import OpenProjectClient
 # Load tests/integration/.env if present (env vars take precedence)
 # ---------------------------------------------------------------------------
 
+INSTANCE_WRITES = "OPENPROJECT_TEST_INSTANCE_WRITES"
+
 _ENV_FILE = pathlib.Path(__file__).parent / ".env"
 
 
@@ -49,6 +51,20 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "integration: live tests that require OPENPROJECT_URL and OPENPROJECT_API_KEY",
     )
+    config.addinivalue_line(
+        "markers",
+        "instance_writes(what): changes data outside the test project; runs only "
+        f"with {INSTANCE_WRITES}=1",
+    )
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    if os.environ.get(INSTANCE_WRITES) == "1":
+        return
+    for item in items:
+        if marker := item.get_closest_marker("instance_writes"):
+            reason = f"{marker.args[0]}. Set {INSTANCE_WRITES}=1 to run it"
+            item.add_marker(pytest.mark.skip(reason=reason))
 
 
 # ---------------------------------------------------------------------------
@@ -79,17 +95,23 @@ async def client(live_env: tuple[str, str]) -> OpenProjectClient:
 # ---------------------------------------------------------------------------
 
 
-@pytest_asyncio.fixture(scope="session", loop_scope="session")
+@pytest_asyncio.fixture(scope="session", loop_scope="session", autouse=True)
 async def project_id(client: OpenProjectClient) -> int:
-    """Return the ID of the test project (OPENPROJECT_PROJECT env var, default 'mcp-test')."""
+    """Return the ID of the test project (OPENPROJECT_PROJECT env var, default 'mcp-test').
+
+    Without that project no test runs, also none that does not use its ID.
+    """
     slug = os.environ.get("OPENPROJECT_PROJECT", "mcp-test")
     result = await client.get_projects()
     projects = result.get("_embedded", {}).get("elements", [])
     for p in projects:
         if p.get("identifier") == slug:
             return int(p["id"])
-    ids = [(p.get("identifier"), p.get("id")) for p in projects]
-    pytest.fail(f"Project '{slug}' not found. Available: {ids}")
+    pytest.exit(
+        f"Project '{slug}' not found among the {len(projects)} projects of this "
+        "instance. Set OPENPROJECT_PROJECT, or run scripts/setup_test_project.py.",
+        returncode=pytest.ExitCode.USAGE_ERROR,
+    )
 
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")

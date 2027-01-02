@@ -20,16 +20,22 @@ from src.client import OpenProjectClient
 
 pytestmark = pytest.mark.integration
 
+marks_all_read = pytest.mark.instance_writes(
+    "Marks all notifications of the account as read"
+)
+
 
 async def test_list_notifications(client: OpenProjectClient) -> None:
     result = await client.get_notifications(page_size=5)
     assert result.get("_type") == "Collection"
 
 
+@marks_all_read
 async def test_mark_all_read(client: OpenProjectClient) -> None:
     await client.mark_all_notifications_read()
 
 
+@marks_all_read
 async def test_mark_single_notification_read(
     client: OpenProjectClient,
     bot_client: OpenProjectClient | None,

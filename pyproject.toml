@@ -60,6 +60,7 @@ addopts = "-m 'not integration'"
 empty_parameter_set_mark = "fail_at_collect"
 markers = [
     "integration: live tests requiring OPENPROJECT_URL and OPENPROJECT_API_KEY",
+    "instance_writes(what): live tests that change data outside the test project",
 ]
 
 [tool.coverage.run]

@@ -18,6 +18,10 @@ uv run pytest
 # Live integration tests (requires a running OpenProject instance)
 uv run python scripts/setup_test_project.py   # one-time setup
 uv run pytest tests/integration -m integration -v
+
+# The same, with the tests that change data outside the test project
+# (see docs/integration-test-setup.md)
+OPENPROJECT_TEST_INSTANCE_WRITES=1 uv run pytest tests/integration -m integration -v
 ```
 
 ## Coverage
