@@ -7,12 +7,14 @@ import asyncio
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 from contextlib import asynccontextmanager
 from unittest.mock import patch
 
 import pytest
+from aiohttp.resolver import ThreadedResolver
 from fastmcp import Client, FastMCP
 
 from src.client import OpenProjectClient, UnconfirmedWriteError
@@ -454,6 +456,29 @@ def _limit_of_new_server(value):
         capture_output=True,
         text=True,
     )
+
+
+async def test_retry_uses_the_dns_answer_that_came_after_the_connection_limit(
+    monkeypatch,
+):
+    lookups = []
+
+    async def answer_after_the_connection_limit(resolver, host, port=0, family=0):
+        lookups.append(host)
+        await asyncio.sleep(1.5)
+        address = {"hostname": host, "host": "127.0.0.1", "port": port}
+        return [{**address, "family": socket.AF_INET, "proto": 0, "flags": 0}]
+
+    monkeypatch.setattr(
+        "aiohttp.resolver.ThreadedResolver.resolve", answer_after_the_connection_limit
+    )
+    monkeypatch.setattr("aiohttp.connector.DefaultResolver", ThreadedResolver)
+    monkeypatch.setattr(OpenProjectClient, "_CONNECT_TIMEOUT", 1)
+    async with openproject(lambda method, path: {"id": 1}) as (client, _requests):
+        client.base_url = client.base_url.replace("127.0.0.1", "op.test")
+        with time_limit(LONG_LIMIT):
+            assert await client._request("POST", "/items", {}) == {"id": 1}
+    assert lookups == ["op.test"]
 
 
 def test_limit_is_configurable():
