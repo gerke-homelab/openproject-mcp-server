@@ -6,7 +6,7 @@ from typing import Any
 
 from pydantic import TypeAdapter
 
-from src.client import UnconfirmedWriteError, ValueNotStoredError
+from src.client import REQUESTED_WAIT, UnconfirmedWriteError, ValueNotStoredError
 from src.time_limit import SETTING
 from src.utils.hal import activity_author, link_target
 
@@ -372,15 +372,23 @@ def format_work_package_list(
     return text
 
 
-def _unavailable(error: Exception) -> str:
-    """Say in one line that a section is missing and why.
+def with_advice(summary: str, error: Exception) -> str:
+    """Add to a one-line summary of an error what its other lines tell the caller to do.
 
-    Of a longer error, keep the first line and the line about the time limit.
+    These are the wait that the server asks for and the time limit of the tool call.
     """
-    cause, *details = (str(error) or type(error).__name__).splitlines()
-    text = f"_Unavailable (fetch error)._ Cause: {cause[:300]}"
-    limit = next((line for line in details if SETTING in line), None)
-    return f"{text}. {limit}\n" if limit else f"{text}\n"
+    advice = [
+        line
+        for line in str(error).splitlines()[1:]
+        if line.startswith(REQUESTED_WAIT) or SETTING in line
+    ]
+    return " ".join([f"{summary.rstrip('.')}.", *advice]) if advice else summary
+
+
+def _unavailable(error: Exception) -> str:
+    """Say in one line that a section is missing and why."""
+    cause = (str(error) or type(error).__name__).splitlines()[0][:300]
+    return f"_Unavailable (fetch error)._ Cause: {with_advice(cause, error)}\n"
 
 
 def format_work_package_detail(

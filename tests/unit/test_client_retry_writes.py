@@ -19,6 +19,9 @@ from src.client import (
     UnconfirmedWriteError,
     without_credentials,
 )
+from src.time_limit import SETTING, time_limit
+from src.tools import weekly_reports
+from src.utils.formatting import format_work_package_detail
 
 WRITES = ["POST", "PATCH", "DELETE"]
 OK = "ok"
@@ -267,6 +270,28 @@ async def test_long_retry_after_gives_an_error_at_once(method):
             await asyncio.wait_for(_call(server, method), 2)
     assert not isinstance(error.value, UnconfirmedWriteError)
     assert server.requests == [method]
+
+
+@pytest.mark.parametrize(
+    "shorten",
+    [
+        lambda error: format_work_package_detail({}, {}, [], error),
+        weekly_reports._error_summary,
+    ],
+    ids=["work package", "weekly report"],
+)
+@pytest.mark.parametrize(
+    ("wait", "names_limit"), [(3600, False), (20, True)], ids=["long", "late"]
+)
+async def test_shortened_error_keeps_the_requested_wait(shorten, wait, names_limit):
+    fault = reply(429, headers=f"Retry-After: {wait}\r\n")
+    async with FakeOpenProject([fault]) as server:
+        with time_limit(10), pytest.raises(Exception, match="429") as error:
+            await asyncio.wait_for(_call(server, "GET"), 2)
+    line = next(line for line in shorten(error.value).splitlines() if "429" in line)
+    assert f"The server asks to wait {wait} s before the next request." in line
+    assert (SETTING in line) is names_limit
+    assert ".." not in line
 
 
 @pytest.mark.parametrize("method", [*WRITES, "GET"])

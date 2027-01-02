@@ -64,6 +64,9 @@ def _offset_to_page(offset: int, page_size: int) -> int:
     return max(1, (offset // page_size) + 1)
 
 
+REQUESTED_WAIT = "The server asks to wait"
+
+
 def _retry_after_seconds(value: str) -> float | None:
     """Return the wait that a Retry-After header asks for, or None if invalid."""
     try:
@@ -826,8 +829,8 @@ class OpenProjectClient:
                 delay = self._retry_delay(attempt, headers)
                 if self._requested_wait(headers):
                     note += (
-                        f"\n\nThe server asks to wait {describe_seconds(delay)} before "
-                        f"the next request."
+                        f"\n\n{REQUESTED_WAIT} {describe_seconds(delay)} before the "
+                        f"next request."
                     )
                 attempt += 1
                 is_last = attempt == self._MAX_RETRIES or delay > self._MAX_RETRY_AFTER
