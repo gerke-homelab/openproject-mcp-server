@@ -696,8 +696,8 @@ class OpenProjectClient:
                     actual = _origin(delivery.redirected_to)
                     if actual and actual != _origin(url):
                         failure += (
-                            f"\n\nOPENPROJECT_URL redirects to {actual}, and the API "
-                            f"key is not sent to another address. Correct "
+                            f"\n\nOPENPROJECT_URL redirects to {actual}, and no "
+                            f"credential is sent to another address. Correct "
                             f"OPENPROJECT_URL."
                         )
                 if is_refused and status != 429 and (is_write or body is not None):

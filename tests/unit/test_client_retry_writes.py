@@ -597,8 +597,8 @@ async def test_get_refused_at_another_origin_names_the_url_to_configure(status):
             with pytest.raises(Exception) as error:
                 await _call(server, "GET")
     assert str(error.value).endswith(
-        f"OPENPROJECT_URL redirects to http://localhost:{other.port}, and the API key "
-        f"is not sent to another address. Correct OPENPROJECT_URL."
+        f"OPENPROJECT_URL redirects to http://localhost:{other.port}, and no "
+        f"credential is sent to another address. Correct OPENPROJECT_URL."
     )
 
 
@@ -618,3 +618,97 @@ async def test_preferences_are_written_at_the_address_that_does_not_redirect():
         ("PATCH", "/users/me/preferences"),
         ("GET", "/users/me/preferences"),
     ]
+
+
+USER_TOKEN = "header.user-claims.signature"
+
+
+class RemoteUser:
+    """Makes calls with a user's token, and counts how often the token is fetched."""
+
+    def __init__(self, port):
+        self.fetches = 0
+        self.client = OpenProjectClient(
+            f"http://127.0.0.1:{port}",
+            bearer_token=self._token,
+            unauthorized_hint="Log in again.",
+        )
+
+    async def _token(self):
+        self.fetches += 1
+        return USER_TOKEN
+
+    async def send(self, method):
+        if method == "UPLOAD":
+            return await self.client.upload_attachment("projects", 1, b"x", "a.txt")
+        path = "/items" if method == "POST" else "/items/1"
+        data = {"lockVersion": 0} if method in ("POST", "PATCH") else None
+        return await self.client._request(method, path, data)
+
+
+@pytest.mark.parametrize("fault", AMBIGUOUS, ids=str)
+@pytest.mark.parametrize("method", ["POST", "PATCH", "UPLOAD"])
+async def test_a_users_write_with_an_unknown_result_is_sent_once(method, fault):
+    async with FakeOpenProject([fault]) as server:
+        user = RemoteUser(server.port)
+        with pytest.raises(UnconfirmedWriteError):
+            await user.send(method)
+    assert len(server.requests) == user.fetches == 1
+
+
+@pytest.mark.parametrize("method", [*WRITES, "UPLOAD"])
+async def test_a_users_write_refused_with_401_is_sent_once_and_asks_for_a_login(method):
+    async with FakeOpenProject([reply(401)]) as server:
+        user = RemoteUser(server.port)
+        with pytest.raises(Exception, match="Log in again") as error:
+            await user.send(method)
+    assert not isinstance(error.value, UnconfirmedWriteError)
+    assert len(server.requests) == user.fetches == 1
+    assert server.commits == 0
+
+
+async def test_a_delete_that_was_resent_and_got_401_is_unknown():
+    async with FakeOpenProject([DROP_AFTER_COMMIT, reply(401)]) as server:
+        with pytest.raises(UnconfirmedWriteError, match="401"):
+            await RemoteUser(server.port).send("DELETE")
+    assert server.requests == ["DELETE", "DELETE"]
+
+
+@pytest.mark.parametrize("method", ["GET", *WRITES, "UPLOAD"])
+@pytest.mark.parametrize(
+    "fault", [reply(401), reply(500), HTML_PAGE, DROP_AFTER_COMMIT], ids=str
+)
+async def test_a_users_token_is_not_in_an_error_or_a_log(method, fault, caplog):
+    caplog.set_level(logging.DEBUG)
+    async with FakeOpenProject([fault] * 9) as server:
+        with pytest.raises(Exception) as error:
+            await RemoteUser(server.port).send(method)
+    assert f"authorization: bearer {USER_TOKEN}" in server.heads[0]
+    assert caplog.text
+    for text in (repr(error.value), caplog.text):
+        assert "signature" not in text
+        assert "user-claims" not in text
+
+
+@pytest.mark.parametrize("status", [302, 307])
+@pytest.mark.parametrize("method", ["GET", *WRITES, "UPLOAD"])
+async def test_a_users_token_does_not_go_to_another_origin(method, status):
+    async with FakeOpenProject([reply(401)]) as other:
+        location = f"Location: http://localhost:{other.port}/api/v3/items/1\r\n"
+        async with FakeOpenProject([reply(status, headers=location)]) as server:
+            with pytest.raises(Exception, match="OPENPROJECT_URL") as error:
+                await RemoteUser(server.port).send(method)
+    assert len(server.requests) == 1
+    assert other.requests == (["GET"] if method == "GET" else [])
+    assert not any("authorization:" in head for head in other.heads)
+    assert "API key" not in str(error.value)
+
+
+@pytest.mark.parametrize("method", [*WRITES, "UPLOAD"])
+async def test_a_users_write_moved_on_the_same_origin_keeps_the_token(method):
+    async with FakeOpenProject([_moved(307), reply(403)]) as server:
+        user = RemoteUser(server.port)
+        with pytest.raises(Exception, match="403"):
+            await user.send(method)
+    assert [f"bearer {USER_TOKEN}" in head for head in server.heads] == [True, True]
+    assert user.fetches == 1

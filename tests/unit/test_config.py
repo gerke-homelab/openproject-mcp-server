@@ -95,6 +95,8 @@ def test_login_settings_without_http_mode_are_refused():
     [
         ("OPENPROJECT_MCP_PUBLIC_URL", "http://mcp.example.com"),
         ("OPENPROJECT_MCP_PUBLIC_URL", "https://mcp.example.com/path"),
+        ("OPENPROJECT_MCP_OIDC_ISSUER", "https://user:pw@auth.example.com/"),
+        ("OPENPROJECT_MCP_OIDC_ISSUER", "https://:pw@auth.example.com/"),
         ("OPENPROJECT_MCP_PUBLIC_URL", "mcp.example.com"),
         ("OPENPROJECT_MCP_OIDC_ISSUER", "http://auth.example.com/"),
         ("OPENPROJECT_MCP_JWT_SIGNING_KEY", "short"),

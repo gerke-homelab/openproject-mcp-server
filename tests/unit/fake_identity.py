@@ -238,6 +238,7 @@ class FakeOpenProject:
     def __init__(self, provider: FakeIdentityProvider, port: int = 0) -> None:
         self.provider = provider
         self.callers: list[str] = []
+        self.requests: list[tuple[str, str]] = []
         self.api_keys: dict[str, str] = {}
         self.delay = 0.0
         self._server = _Server(self, port)
@@ -262,6 +263,7 @@ class FakeOpenProject:
 
     def respond(self, method: str, target: str, headers: Any, raw: bytes) -> tuple:
         time.sleep(self.delay)
+        self.requests.append((method, target))
         caller = self._caller(headers.get("Authorization", ""))
         self.callers.append(caller or "refused")
         if caller is None:

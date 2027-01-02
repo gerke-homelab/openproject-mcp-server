@@ -102,7 +102,7 @@ def _is_loopback(host: str) -> bool:
 
 def _is_secure_url(url: str) -> bool:
     parts = urlsplit(url)
-    if not parts.hostname or parts.username or parts.query or parts.fragment:
+    if not parts.hostname or "@" in parts.netloc or parts.query or parts.fragment:
         return False
     return parts.scheme == "https" or (
         parts.scheme == "http" and _is_loopback(parts.hostname)

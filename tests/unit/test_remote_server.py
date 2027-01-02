@@ -273,6 +273,28 @@ async def test_an_expired_token_is_refreshed_without_a_new_login(server):
     assert login.logins == 1
 
 
+async def test_a_write_after_the_token_expired_is_sent_once(server):
+    server.idp.ttl = 5
+    watchers = ("POST", "/api/v3/work_packages/77/watchers")
+    async with server.client(Login(server, "alice")) as client:
+        assert await whoami(client) == "alice"
+        refreshes = server.idp.count("refresh_token", "alice")
+        await asyncio.sleep(5.5)
+        text = await ask(client, "add_watcher", {"work_package_id": 77, "user_id": 1})
+    assert "❌" not in text
+    assert server.idp.count("refresh_token", "alice") > refreshes
+    assert server.openproject.requests.count(watchers) == 1
+
+
+async def test_a_write_that_openproject_refuses_with_401_is_sent_once(server):
+    watchers = ("POST", "/api/v3/work_packages/78/watchers")
+    async with server.client(Login(server, "carol")) as client:
+        text = await ask(client, "add_watcher", {"work_package_id": 78, "user_id": 1})
+    assert "401" in text
+    assert "Log in again" in text
+    assert server.openproject.requests.count(watchers) == 1
+
+
 async def test_a_login_ended_at_the_provider_cannot_be_refreshed(server):
     tokens, client_id = await logged_in(server, "alice")
     server.idp.end_all_sessions()
