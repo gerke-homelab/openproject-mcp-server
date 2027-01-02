@@ -9,7 +9,7 @@ from urllib.parse import quote
 
 from src.utils.concurrency import started, without_repeats
 
-__all__ = ["read_list_page", "with_closed_statuses"]
+__all__ = ["read_list_page", "with_closed_states"]
 
 logger = logging.getLogger(__name__)
 
@@ -75,22 +75,23 @@ async def read_list_page(
     return page
 
 
-async def with_closed_statuses(
+async def with_closed_states(
     client: Any, page: Coroutine[Any, Any, dict[str, Any]], open_only: bool
-) -> tuple[dict[str, Any], frozenset[str]]:
-    """Read a page of work packages, and the IDs of the statuses that mean closed.
+) -> tuple[dict[str, Any], dict[str, bool] | None]:
+    """Read a page of work packages, and by status ID if the status means closed.
 
     The rows of a list do not say if their status is closed. With ``open_only``,
-    the page has no closed work, and the statuses are not read.
+    the page has no closed work, and the statuses are not read: they are None.
+    A user with few rights can get an answer that leaves out some statuses.
     """
     if open_only:
-        return await page, frozenset()
+        return await page, None
     async with started(client.get_statuses()) as read_statuses:
         result = await page
         if not result.get("_embedded", {}).get("elements"):
-            return result, frozenset()
+            return result, None
         statuses = (await read_statuses())["_embedded"]["elements"]
-    return result, frozenset(str(s["id"]) for s in statuses if s["isClosed"])
+    return result, {str(s["id"]): s["isClosed"] for s in statuses}
 
 
 async def _read_priorities(

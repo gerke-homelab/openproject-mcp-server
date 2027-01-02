@@ -270,7 +270,7 @@ def due_date_of(work_package: dict[str, Any]) -> str | None:
 
 def format_work_package_list(
     work_packages: list[dict],
-    closed_status_ids: frozenset[str],
+    closed_states: dict[str, bool] | None,
     show_days_overdue: bool = False,
     show_days_until: bool = False,
     details: dict[int, str] | None = None,
@@ -279,7 +279,8 @@ def format_work_package_list(
 
     Args:
         work_packages: List of work package dictionaries from API
-        closed_status_ids: IDs of the statuses that count as closed
+        closed_states: If a status counts as closed, by status ID; None if all
+            rows are open
         show_days_overdue: If True, show how many days overdue each task is (for overdue filter)
         show_days_until: If True, show how many days until due (for due soon filter)
         details: More lines for each row, by work package ID
@@ -303,7 +304,13 @@ def format_work_package_list(
         status_name = status.title or "Unknown"
 
         # Status emoji indicator
-        if status.id in closed_status_ids:
+        is_closed = (
+            False if closed_states is None else closed_states.get(status.id or "")
+        )
+        if is_closed is None:
+            status_emoji = "⚪"
+            status_label = f"{status_name} (open or closed: unknown)"
+        elif is_closed:
             status_emoji = "✅"
             status_label = f"{status_name} (CLOSED)"
         elif "progress" in status_name.lower():

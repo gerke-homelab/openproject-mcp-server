@@ -643,3 +643,10 @@ async def test_both_relation_tools_offer_the_same_words():
         if tool.name in _relation_arguments(""):
             offered = re.search(r'"enum": (\[[^\]]*\])', json.dumps(tool.parameters))
             assert json.loads(offered[1]) == list(DIRECTIONS)
+
+
+async def test_a_created_milestone_shows_its_date():
+    created = {k: v for k, v in WORK_PACKAGE.items() if k != "dueDate"}
+    server = FakeServer(**{CREATE: {**created, "date": "2027-02-03"}})
+    text = await server.run(create_work_package, _create())
+    assert "**Due Date**: 2027-02-03\n" in text

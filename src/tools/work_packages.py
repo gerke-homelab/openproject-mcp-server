@@ -39,7 +39,7 @@ from src.utils.formatting import (
 from src.utils.hal import activity_author, embedded_resources, resolve_user_names
 from src.utils.id_filters import IdList, id_filter
 from src.utils.list_details import read_row_details
-from src.utils.list_fields import with_closed_statuses
+from src.utils.list_fields import with_closed_states
 
 logger = logging.getLogger(__name__)
 
@@ -451,7 +451,7 @@ async def list_work_packages(
         if err := validate_pagination(offset, page_size, details):
             return err
 
-        result, closed = await with_closed_statuses(
+        result, closed = await with_closed_states(
             client,
             client.get_work_packages(
                 project_id=project_id,
@@ -605,7 +605,7 @@ async def search_work_packages(
         if err := validate_pagination(offset, page_size):
             return err
 
-        result, closed = await with_closed_statuses(
+        result, closed = await with_closed_states(
             client,
             client.get_work_packages(
                 project_id=project_id,
@@ -682,8 +682,8 @@ async def _complete_create(
 
     if added.work_package.get("startDate"):
         text += f"**Start Date**: {added.work_package['startDate']}\n"
-    if added.work_package.get("dueDate"):
-        text += f"**Due Date**: {added.work_package['dueDate']}\n"
+    if due_date := due_date_of(added.work_package):
+        text += f"**Due Date**: {due_date}\n"
 
     return text + added.text
 
@@ -848,8 +848,8 @@ async def update_work_package(input: UpdateWorkPackageInput) -> str:
 
         if result.get("startDate"):
             details += f"**Start Date**: {result['startDate']}\n"
-        if result.get("dueDate"):
-            details += f"**Due Date**: {result['dueDate']}\n"
+        if due_date := due_date_of(result):
+            details += f"**Due Date**: {due_date}\n"
         if result.get("percentageDone") is not None:
             details += f"**Progress**: {result['percentageDone']}%\n"
 
@@ -1064,8 +1064,8 @@ async def assign_work_package(work_package_id: int, assignee_id: int) -> str:
         if "priority" in embedded:
             text += f"**Priority**: {embedded['priority'].get('name', 'Unknown')}\n"
 
-        if result.get("dueDate"):
-            text += f"**Due Date**: {result['dueDate']}\n"
+        if due_date := due_date_of(result):
+            text += f"**Due Date**: {due_date}\n"
 
         return text
 
@@ -1423,9 +1423,7 @@ async def list_overdue_work_packages(
 
         # Format response
         text = f"⚠️ **Overdue Work Packages**: {total} task(s) past due date\n\n"
-        text += format_work_package_list(
-            work_packages, frozenset(), show_days_overdue=True
-        )
+        text += format_work_package_list(work_packages, None, show_days_overdue=True)
         text += format_incomplete(result)
 
         return text
@@ -1532,9 +1530,7 @@ async def list_work_packages_due_soon(
 
         # Format response
         text = f"⏰ **Work Packages Due Soon**: {total} task(s) due in next {days} day(s)\n\n"
-        text += format_work_package_list(
-            work_packages, frozenset(), show_days_until=True
-        )
+        text += format_work_package_list(work_packages, None, show_days_until=True)
         text += format_incomplete(result)
 
         return text
@@ -1604,7 +1600,7 @@ async def list_unassigned_work_packages(
         if page_size < 1 or page_size > 100:
             return format_error("page_size must be between 1 and 100")
 
-        result, closed = await with_closed_statuses(
+        result, closed = await with_closed_states(
             client,
             client.get_work_packages(
                 project_id=project_id,
@@ -1711,7 +1707,7 @@ async def list_work_packages_created_recently(
         if page_size < 1 or page_size > 100:
             return format_error("page_size must be between 1 and 100")
 
-        result, closed = await with_closed_statuses(
+        result, closed = await with_closed_states(
             client,
             client.get_work_packages(
                 project_id=project_id,
@@ -1809,7 +1805,7 @@ async def list_high_priority_work_packages(
 
         filters = json.dumps(filters_list)
 
-        result, closed = await with_closed_statuses(
+        result, closed = await with_closed_states(
             client,
             client.get_work_packages(
                 project_id=project_id,
@@ -1909,7 +1905,7 @@ async def list_work_packages_nearly_complete(
         if page_size < 1 or page_size > 100:
             return format_error("page_size must be between 1 and 100")
 
-        result, closed = await with_closed_statuses(
+        result, closed = await with_closed_states(
             client,
             client.get_work_packages(
                 project_id=project_id,

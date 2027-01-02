@@ -92,6 +92,7 @@ class FakeOpenProject:
     def __init__(self, count: int = 2 * PAGE + 5):
         self.rows = [_work_package(number) for number in range(1, count + 1)]
         self.priorities = PRIORITIES
+        self.statuses = STATUSES
         self.max_page_size = 1000
         self.ignores_select = False
         self.errors: list[tuple[str, int, str]] = []
@@ -137,7 +138,7 @@ class FakeOpenProject:
         if endpoint == "/priorities":
             return {"_embedded": {"elements": deepcopy(self.priorities)}}
         if endpoint == "/statuses":
-            return {"_embedded": {"elements": deepcopy(STATUSES)}}
+            return {"_embedded": {"elements": deepcopy(self.statuses)}}
         return self._work_packages(parse_qs(endpoint.partition("?")[2]))
 
     def _rank(self, row: dict[str, Any]) -> int:
@@ -535,6 +536,7 @@ async def test_a_server_that_ignores_select_needs_no_second_list(api, tool):
     [
         (list_work_packages, {"active_only": False}),
         (list_work_packages, {"status_ids": [1, 12, 14]}),
+        (list_work_packages, {"status_ids": [12], "overdue_only": True}),
         (search_work_packages, {"query": "x", "active_only": False}),
         (list_unassigned_work_packages, {"active_only": False}),
         (list_work_packages_created_recently, {"active_only": False}),
@@ -571,7 +573,17 @@ async def test_a_list_of_open_work_does_not_read_the_statuses(api, tool):
     assert "(CLOSED)" not in text
 
 
-async def test_a_list_fails_if_the_closed_state_is_not_known(api):
+async def test_a_status_that_the_user_cannot_read_is_not_shown_as_open(api):
+    api.statuses = [status for status in STATUSES if status["name"] != "Rejected"]
+
+    text = await list_work_packages(active_only=False, page_size=PAGE)
+
+    shown = set(re.findall(r"^\*\*Status\*\*: (.+)$", text, re.M))
+    assert "Rejected (open or closed: unknown)" in shown
+    assert {"Closed (CLOSED)", "New"} <= shown
+
+
+async def test_a_list_fails_if_the_statuses_cannot_be_read(api):
     api.refuse("/statuses", 403, "no access")
 
     text = await list_work_packages(active_only=False, page_size=PAGE)

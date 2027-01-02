@@ -11,7 +11,7 @@ from src.utils.formatting import (
     validate_pagination,
 )
 from src.utils.list_details import read_row_details
-from src.utils.list_fields import with_closed_statuses
+from src.utils.list_fields import with_closed_states
 
 
 @tracked_tool(
@@ -117,7 +117,7 @@ async def list_work_package_children(
 
         client = get_client()
 
-        result, closed = await with_closed_statuses(
+        result, closed = await with_closed_states(
             client,
             client.list_work_package_children(
                 parent_id=work_package_id,
