@@ -36,6 +36,10 @@ _DURATION = TypeAdapter(timedelta)
 _COMMENT_BUDGET = 8000
 _EXCERPT_LENGTH = 120
 _LABEL_RE = _re.compile(r"\[[A-Z]+:[A-Z_]+\]")
+_DECISION_LABEL_RE = _re.compile(r"\[(?:\w+:)?decision\](?!\()", _re.IGNORECASE)
+_DECISION_WORD_RE = _re.compile(
+    r"\b(?:agreed|approved|chose|chosen|decided|decisions?|rejected)\b", _re.IGNORECASE
+)
 
 _RELATION_WORDS = {
     "blocked": "blocked by",
@@ -124,19 +128,27 @@ def change_texts(activity: dict[str, Any]) -> list[str]:
     return [change.get("raw") or "" for change in activity.get("details") or []]
 
 
+def _comment_marks(text: str) -> list[str]:
+    """Return the labels and decision words in a text, each one once."""
+    words = (word.lower() for word in _DECISION_WORD_RE.findall(text))
+    return list(dict.fromkeys([*_LABEL_RE.findall(text), *words]))
+
+
 def _format_comment_line(activity: dict[str, Any], user_names: dict[str, str]) -> str:
     """Format a comment as one line: ID, date, author, length and first words.
 
-    Labels such as ``[AI:DECISION]`` that come after the first words are named.
+    Labels such as ``[AI:STATE]`` and words such as "approved" that come after
+    the first words are named.
     """
     comment = comment_text(activity)
     words = " ".join(comment.split())
     excerpt = words[:_EXCERPT_LENGTH]
     if len(words) > _EXCERPT_LENGTH:
         excerpt += "…"
-    labels = [x for x in dict.fromkeys(_LABEL_RE.findall(words)) if x not in excerpt]
-    if labels:
-        excerpt += f" also contains {', '.join(labels)}"
+    shown = _comment_marks(excerpt)
+    hidden = [mark for mark in _comment_marks(words) if mark not in shown]
+    if hidden:
+        excerpt += f" also contains {', '.join(hidden)}"
     date = (activity.get("createdAt") or "Unknown").split("T")[0]
     author = activity_author(activity, user_names)
     internal = "internal, " if activity.get("internal") else ""
@@ -146,13 +158,23 @@ def _format_comment_line(activity: dict[str, Any], user_names: dict[str, str]) -
     )
 
 
+def _format_full_comment(activity: dict[str, Any], user_names: dict[str, str]) -> str:
+    """Format a comment as a heading with author and date, and the quoted text."""
+    date = (activity.get("createdAt") or "Unknown").split("T")[0]
+    internal = ", internal" if activity.get("internal") else ""
+    text = f"**{activity_author(activity, user_names)}** ({date}{internal}):\n"
+    text += "".join(f"> {line}\n" for line in comment_text(activity).splitlines())
+    return text + "\n"
+
+
 def _format_comment_history(
     activities: list[dict[str, Any]], user_names: dict[str, str], all_comments: bool
 ) -> str:
     """Format comments, oldest first, with a notice for all that is shortened.
 
     The newest comment is always complete. Comments before it are complete while
-    the total stays within ``_COMMENT_BUDGET`` characters.
+    the total stays within ``_COMMENT_BUDGET`` characters. A comment with a label
+    such as ``[DECISION]`` or ``[AI:DECISION]`` is complete at any age.
     """
     comments = sorted(
         (a for a in activities if comment_text(a)),
@@ -166,24 +188,26 @@ def _format_comment_history(
             if total > _COMMENT_BUDGET:
                 first_full = min(index + 1, len(comments) - 1)
                 break
+    shortened = [
+        index < first_full and not _DECISION_LABEL_RE.search(comment_text(activity))
+        for index, activity in enumerate(comments)
+    ]
 
     text = "" if comments else "_No comments._\n"
-    if first_full:
+    if count := sum(shortened):
         text += (
-            f"_{first_full} older comment{'s' if first_full > 1 else ''} as one line"
+            f"_{count} older comment{'s' if count > 1 else ''} as one line"
             " each; a line can hide a decision. Before you act on a decision or"
             " change the plan, read the comment (`get_activity` with its # ID) or"
             " all of them (`all_comments=true`)._\n"
         )
-        for activity in comments[:first_full]:
+    for index, activity in enumerate(comments):
+        if shortened[index]:
             text += _format_comment_line(activity, user_names)
-        text += "\n"
-    for activity in comments[first_full:]:
-        date = (activity.get("createdAt") or "Unknown").split("T")[0]
-        internal = ", internal" if activity.get("internal") else ""
-        text += f"**{activity_author(activity, user_names)}** ({date}{internal}):\n"
-        text += "".join(f"> {line}\n" for line in comment_text(activity).splitlines())
-        text += "\n"
+            if not shortened[index + 1]:
+                text += "\n"
+        else:
+            text += _format_full_comment(activity, user_names)
 
     changes = sum(len(change_texts(activity)) for activity in activities)
     if changes:

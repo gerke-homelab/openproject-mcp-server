@@ -4,6 +4,8 @@ import os
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import pytest
+
 os.environ.setdefault("OPENPROJECT_URL", "https://test.example.com")
 os.environ.setdefault("OPENPROJECT_API_KEY", "test-key")
 
@@ -87,15 +89,61 @@ async def test_all_comments_shows_every_comment_in_full():
     assert "older comment" not in history
 
 
-async def test_labels_after_the_excerpt_of_an_older_comment_stay_visible():
+@pytest.mark.parametrize(
+    "label", ["[DECISION]", "[Decision]", "[AI:DECISION]", "[team_2:decision]"]
+)
+@pytest.mark.parametrize("before", ["", "x" * 500 + "\n"])
+async def test_an_older_comment_labelled_as_a_decision_stays_complete(label, before):
+    decision = f"{before}{label} {'d' * 3000}"
     history = await _history(
-        _comment(71, f"[AI:STATE] {'a' * 300}\n[AI:DECISION] x [AI:DECISION] y", 1),
+        _comment(71, "a" * 500, 1),
+        _comment(72, decision, 2),
+        _comment(73, "c" * 500, 3),
+        _comment(74, "b" * BUDGET, 4),
+    )
+
+    assert f"{label} {'d' * 3000}\n\n- #73 " in history
+    assert "2 older comments " in history
+    assert "…\n\n**Ada Author** (2026-06-02):\n" in history
+    assert history.index("- #71 ") < history.index(label) < history.index("- #73 ")
+
+
+async def test_no_notice_when_all_older_comments_are_decisions():
+    history = await _history(
+        _comment(71, "[DECISION] Use A.", 1), _comment(72, "b" * BUDGET, 2)
+    )
+
+    assert history.startswith("**Ada Author** (2026-06-01):\n> [DECISION] Use A.\n")
+    assert "older comment" not in history
+
+
+async def test_a_link_with_the_text_decision_is_not_a_label():
+    history = await _history(
+        _comment(71, "[Decision](https://example.com) " + "a" * 300, 1),
         _comment(72, "b" * BUDGET, 2),
     )
 
-    index = history.splitlines()[1]
-    assert index.endswith("… also contains [AI:DECISION]")
-    assert index.count("[AI:STATE]") == 1
+    assert "- #71 " in history
+
+
+async def test_decision_words_after_the_excerpt_are_named_once_each():
+    history = await _history(
+        _comment(
+            71, "Undecided: " + "a " * 200 + "We DECIDED on A. Approved, decided.", 1
+        ),
+        _comment(72, "b" * BUDGET, 2),
+    )
+
+    assert history.splitlines()[1].endswith("… also contains decided, approved")
+
+
+async def test_marks_inside_the_excerpt_are_not_named_again():
+    history = await _history(
+        _comment(71, "[AI:STATE] Approved. " + "a " * 200 + "[AI:STATE] approved", 1),
+        _comment(72, "b" * BUDGET, 2),
+    )
+
+    assert history.splitlines()[1].endswith("…")
 
 
 async def test_a_short_older_comment_is_complete_on_its_line():

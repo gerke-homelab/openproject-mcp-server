@@ -1058,7 +1058,8 @@ async def get_work_package(work_package_id: int, all_comments: bool = False) -> 
     Args:
         work_package_id: ID of the work package to retrieve
         all_comments: Show every comment in full. By default a long history
-            has older comments as one line each, which can hide a decision: read
+            has older comments as one line each, except those labelled [DECISION]
+            or [NAME:DECISION]. A line can hide a decision without the label: read
             all, or one with get_activity, before you act on a decision or change
             the plan.
 

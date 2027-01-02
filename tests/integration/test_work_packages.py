@@ -498,14 +498,17 @@ async def test_a_shortened_comment_is_readable_by_its_id(
     from src.tools.watchers import get_activity
     from src.tools.work_packages import get_work_package
 
-    older = "[AI:STATE] older " + "a" * 300 + " [AI:DECISION] end"
+    older = "[AI:STATE] older " + "a" * 300 + " [AI:HUMAN] end"
+    decision = "[AI:DECISION] use A " + "d" * 300
     newest = "b" * 8000
     comment = await client.add_work_package_comment(fresh_wp, older)
+    await client.add_work_package_comment(fresh_wp, decision)
     await client.add_work_package_comment(fresh_wp, newest)
 
     detail = await get_work_package(fresh_wp)
     line = next(x for x in detail.splitlines() if x.startswith(f"- #{comment['id']} "))
-    assert line.endswith("also contains [AI:DECISION]")
+    assert line.endswith("also contains [AI:HUMAN]")
+    assert f"> {decision}\n" in detail
     assert older not in detail
     assert newest in detail
     assert older in await get_activity(comment["id"])
