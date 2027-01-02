@@ -944,7 +944,7 @@ async def add_work_package_comment(
         internal: If True, comment is only visible to team members (default: False)
 
     Returns:
-        Success message with the created comment details
+        The activity ID and visibility of the comment, without its text
 
     Example:
         To add a progress update:
@@ -961,30 +961,11 @@ async def add_work_package_comment(
             work_package_id=work_package_id, comment=comment, internal=internal
         )
 
-        activity_id = result.get("id", "N/A")
-        comment_data = result.get("comment", {})
-        comment_raw = comment_data.get("raw", comment)
-
-        text = format_success(
-            f"Comment added to work package #{work_package_id} successfully!\n\n"
+        visibility = "internal" if result.get("internal") else "not internal"
+        return format_success(
+            f"Comment added to work package #{work_package_id}: "
+            f"activity #{result.get('id')}, {visibility}, text stored as sent."
         )
-        text += f"**Activity ID**: {activity_id}\n"
-        text += f"**Internal**: {'Yes' if internal else 'No'}\n"
-        text += f"**Comment**: {comment_raw[:200]}{'...' if len(comment_raw) > 200 else ''}\n"
-
-        # Show author info. OpenProject keys the activity author under
-        # _links.user (newer) or _links.author; fall back to a clear note rather
-        # than "Unknown" — the comment IS recorded under the authenticated API
-        # user server-side, this line is only for display.
-        links = result.get("_links", {})
-        author_link = links.get("user") or links.get("author") or {}
-        author_title = author_link.get("title")
-        text += f"**Posted by**: {author_title or 'the authenticated API user'}\n"
-
-        if result.get("createdAt"):
-            text += f"**Created**: {result['createdAt']}\n"
-
-        return text
 
     except Exception as e:
         return format_failure("add comment", e)
