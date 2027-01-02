@@ -57,13 +57,22 @@ A [Model Context Protocol](https://modelcontextprotocol.io/) (MCP) server provid
 ```bash
 git clone https://github.com/gerket/openproject-mcp-server.git
 cd openproject-mcp-server
-uv sync
+uv sync --compile-bytecode
 
 # Run the server (stdio transport for Claude Code)
 OPENPROJECT_URL=https://your-instance.openproject.com \
 OPENPROJECT_API_KEY=your-api-token \
 uv run openproject-mcp
 ```
+
+To update, install the new dependencies before the next start:
+
+```bash
+git pull
+uv sync --compile-bytecode
+```
+
+Without `--compile-bytecode`, Python compiles all packages in the first start after an install or update. That start can then take longer than an MCP client waits.
 
 ### Claude Code setup
 
