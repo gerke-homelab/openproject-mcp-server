@@ -47,7 +47,7 @@ async def report_background_delete(
         f"OpenProject accepted the delete of {what[0].lower()}{what[1:]} and does it "
         f"in the background. It {state}, so it is not known yet if the delete works.\n"
         f"Check later with `{check}`, or in OpenProject if this server does not offer "
-        "that tool: a 404 error means that it is deleted. "
-        f"If it is still there after some minutes, the job failed: call `{repeat}` "
-        "again."
+        "that tool: a 404 error means that it is deleted. If it is still there after "
+        "some minutes, the job can have failed or still wait for its turn. "
+        f"`{repeat}` then starts a new one."
     )

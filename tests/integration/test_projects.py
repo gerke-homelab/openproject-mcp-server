@@ -41,8 +41,12 @@ async def test_get_subprojects(client: OpenProjectClient, project_id: int) -> No
 
 
 async def _delete_and_wait(client: OpenProjectClient, project_id: int) -> None:
-    """Delete a project, and fail if the background job leaves it behind."""
     await client.delete_project(project_id)
+    await _wait_until_gone(client, project_id)
+
+
+async def _wait_until_gone(client: OpenProjectClient, project_id: int) -> None:
+    """Fail if the background job of a delete leaves the project behind."""
     for _ in range(40):
         try:
             await client.get_project(project_id)
@@ -175,10 +179,11 @@ async def test_the_delete_tool_reports_the_end_of_the_background_job(
     project = await client.create_project(
         {"name": name, "identifier": name, "parent_id": project_id}
     )
-    try:
-        with patch("src.tools.projects.get_client", return_value=client):
-            text = await delete_project(project["id"])
-        assert f"Project #{project['id']} is deleted." in text
-    except BaseException:
-        await _delete_and_wait(client, project["id"])
-        raise
+    with patch("src.tools.projects.get_client", return_value=client):
+        text = await delete_project(project["id"])
+    if f"Project #{project['id']} is deleted." in text:
+        with pytest.raises(OpenProjectAPIError, match="404"):
+            await client.get_project(project["id"])
+    else:
+        assert "accepted the delete" in text
+        await _wait_until_gone(client, project["id"])
