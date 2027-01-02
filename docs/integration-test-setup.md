@@ -163,8 +163,10 @@ OPENPROJECT_TEST_INSTANCE_WRITES=1 uv run pytest tests/integration -m integratio
 The user test needs an admin key, and the setting that lets admins delete user
 accounts. It fails if its user still exists after the delete.
 
-A new test of this kind needs the marker `instance_writes` with a text that says
-what it changes. `tests/unit/test_live_suite_guard.py` enforces this.
+A test that writes needs the marker `instance_writes`, with a text that says
+what it changes, unless all its writes stay in the test project.
+`tests/unit/test_live_suite_guard.py` enforces this, and holds the list of writes
+that stay there.
 
 ---
 
