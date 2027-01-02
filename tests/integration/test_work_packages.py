@@ -10,6 +10,7 @@ import pytest
 from src.client import OpenProjectClient, ValueNotStoredError, _verify_stored
 from src.tools.work_packages import (
     UpdateWorkPackageInput,
+    search_work_packages,
     unassign_work_package,
     update_work_package,
 )
@@ -154,6 +155,21 @@ async def test_list_priorities(client: OpenProjectClient) -> None:
     priorities = extract_elements(result)
     assert priorities, "Expected at least one priority"
     assert all("id" in p and "name" in p for p in priorities)
+
+
+async def test_empty_search_points_to_a_match_in_a_comment(
+    client: OpenProjectClient, fresh_wp: int, project_id: int
+) -> None:
+    marker = f"marker{uuid.uuid4().hex}"
+    await client.add_work_package_comment(fresh_wp, f"Says {marker} here")
+    with patch("src.tools.work_packages.get_client", return_value=client):
+        empty = await search_work_packages(marker, project_id=project_id)
+        found = await search_work_packages(
+            marker, project_id=project_id, active_only=False, full_text=True
+        )
+    assert "- Closed: none match." in empty
+    assert "1 match. To see them, use full_text=true, active_only=false." in empty
+    assert f"#{fresh_wp}:" in found
 
 
 async def test_add_comment_and_activities(

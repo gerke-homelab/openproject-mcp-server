@@ -386,6 +386,80 @@ async def list_work_packages(
         return format_error(f"Failed to list work packages: {e!s}")
 
 
+_EXTRA_SEARCH_SECONDS = 10
+
+
+def _search_filters(query: str, active_only: bool, full_text: bool) -> str:
+    return json.dumps(
+        [
+            {
+                "search" if full_text else "subjectOrId": {
+                    "operator": "**",
+                    "values": [query],
+                }
+            },
+            {"status": {"operator": "o" if active_only else "*", "values": []}},
+        ]
+    )
+
+
+async def _count_matches(project_id: int | None, filters: str) -> int | None:
+    """Count the matches of another search, or return None if that fails."""
+    try:
+        async with asyncio.timeout(_EXTRA_SEARCH_SECONDS):
+            result = await get_client().get_work_packages(
+                project_id=project_id, filters=filters, offset=0, page_size=1
+            )
+        return int(result["total"])
+    except Exception:
+        return None
+
+
+async def _explain_empty_search(
+    query: str, project_id: int | None, active_only: bool, full_text: bool
+) -> str:
+    """Say what was searched, and which other parameters find something."""
+    fields = (
+        "subject, description, comments and custom fields"
+        if full_text
+        else "subject and ID"
+    )
+    status = "open" if active_only else "open and closed"
+    place = f"project #{project_id}" if project_id else "all visible projects"
+    text = (
+        f"🔍 No work packages found matching '{query}'. "
+        f"Searched: {fields} of {status} work packages in {place}."
+    )
+    others = []
+    if active_only:
+        others.append(
+            (
+                "Closed",
+                f"{'full_text=true, ' if full_text else ''}active_only=false",
+                _search_filters(query, False, full_text),
+            )
+        )
+    if not full_text:
+        others.append(
+            (
+                "Full text, open and closed",
+                "full_text=true, active_only=false",
+                _search_filters(query, False, True),
+            )
+        )
+    counts = await asyncio.gather(
+        *[_count_matches(project_id, filters) for _, _, filters in others]
+    )
+    for (name, parameters, _), count in zip(others, counts, strict=True):
+        if count is None:
+            text += f"\n- {name}: could not be checked."
+        elif count == 0:
+            text += f"\n- {name}: none match."
+        else:
+            text += f"\n- {name}: {count} match. To see them, use {parameters}."
+    return text
+
+
 @tracked_tool(
     tags={"read", "work-packages", "work-packages-read", "search_work_packages"}
 )
@@ -395,6 +469,7 @@ async def search_work_packages(
     active_only: bool = True,
     offset: int = 0,
     page_size: int = 20,
+    full_text: bool = False,
 ) -> str:
     """Search work packages by subject or ID.
 
@@ -404,6 +479,8 @@ async def search_work_packages(
         active_only: If True, only search open work packages (default: True)
         offset: Start row, a multiple of page_size
         page_size: Number of results per page (default: 20, max: 100)
+        full_text: If True, match subject, description, comments and custom fields,
+            but not the ID (default: False)
 
     Returns:
         Formatted list of matching work packages
@@ -426,22 +503,8 @@ async def search_work_packages(
         if not query or not query.strip():
             return format_error("Search query cannot be empty")
 
-        # Build filters
-        filters_list: list[dict[str, Any]] = []
-
-        # Add subjectOrId filter for search
-        filters_list.append(
-            {"subjectOrId": {"operator": "**", "values": [query.strip()]}}
-        )
-
-        # Add active_only filter if requested (same fix as list_work_packages)
-        if active_only:
-            filters_list.append({"status": {"operator": "o", "values": []}})
-        else:
-            # Explicitly include ALL statuses (open + closed)
-            filters_list.append({"status": {"operator": "*", "values": []}})
-
-        filters = json.dumps(filters_list)
+        query = query.strip()
+        filters = _search_filters(query, active_only, full_text)
 
         # Validate pagination parameters
         if err := validate_pagination(offset, page_size):
@@ -456,12 +519,14 @@ async def search_work_packages(
 
         # Format response with search context
         if not work_packages:
-            text = f"🔍 No work packages found matching '{query}'"
-            if project_id:
-                text += f" in project #{project_id}"
-            if active_only:
-                text += " (active only)"
-            return text
+            if total:
+                return (
+                    f"🔍 {total} work package(s) match '{query}', "
+                    f"but offset={offset} is after the last one."
+                )
+            return await _explain_empty_search(
+                query, project_id, active_only, full_text
+            )
 
         text = f"🔍 **Search Results for '{query}'**: Found {total} work package(s)\n\n"
         text += format_work_package_list(work_packages)
