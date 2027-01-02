@@ -112,23 +112,15 @@ class UnconfirmedWriteError(Exception):
 
 @dataclass
 class _Delivery:
-    """What the HTTP layer saw of one request.
+    """What the HTTP layer saw of one request."""
 
-    aiohttp itself sends a DELETE again when the connection breaks, so one
-    request can go out more than once.
-    """
-
-    sends: int = 0
+    is_sent: bool = False
     status: int | None = None
     redirected_to: str = ""
 
     @property
     def reached_server(self) -> bool:
-        return self.sends > 0 or self.status is not None
-
-    @property
-    def is_resent(self) -> bool:
-        return self.sends > 1
+        return self.is_sent or self.status is not None
 
 
 def _redirect_target(url: str, location: str) -> str:
@@ -151,10 +143,10 @@ def _origin(url: str) -> str:
 
 
 def _delivery_trace() -> aiohttp.TraceConfig:
-    """Record the sends and the followed redirect in the request's ``_Delivery``."""
+    """Record the send and the followed redirect in the request's ``_Delivery``."""
 
-    async def count_send(session: Any, context: Any, params: Any) -> None:
-        context.trace_request_ctx.sends += 1
+    async def note_send(session: Any, context: Any, params: Any) -> None:
+        context.trace_request_ctx.is_sent = True
 
     async def note_redirect(session: Any, context: Any, params: Any) -> None:
         context.trace_request_ctx.redirected_to = _redirect_target(
@@ -162,9 +154,22 @@ def _delivery_trace() -> aiohttp.TraceConfig:
         )
 
     trace = aiohttp.TraceConfig()
-    trace.on_request_headers_sent.append(count_send)
+    trace.on_request_headers_sent.append(note_send)
     trace.on_request_redirect.append(note_redirect)
     return trace
+
+
+async def _send_once(
+    request: aiohttp.ClientRequest, send: aiohttp.ClientHandlerType
+) -> aiohttp.ClientResponse:
+    """Keep aiohttp from sending a write again after a broken connection.
+
+    aiohttp does this for a DELETE or PUT, and only after these two errors.
+    """
+    try:
+        return await send(request)
+    except (aiohttp.ClientOSError, aiohttp.ServerDisconnectedError) as e:
+        raise aiohttp.ClientConnectionError(str(e)) from e
 
 
 def _prepare_custom_fields(custom_fields: dict | None, schema: dict) -> dict:
@@ -571,7 +576,7 @@ class OpenProjectClient:
         backoff: float = cls._BACKOFF_BASE * (2**attempt)
         return backoff
 
-    def _new_session(self, keeps_connections: bool = True) -> aiohttp.ClientSession:
+    def _new_session(self, for_writes: bool = False) -> aiohttp.ClientSession:
         """Open a session that stores no cookies.
 
         With a session cookie, OpenProject could use the login of the cookie in
@@ -579,18 +584,19 @@ class OpenProjectClient:
 
         A server can close a kept connection at any moment. A request that meets
         this is lost, and looks like one whose answer was lost. A read can be
-        repeated then, but a write cannot, so it needs a session that keeps no
-        connections.
+        repeated then, but a write cannot, so a session ``for_writes`` keeps no
+        connections. It also sends each request only once.
         """
         return aiohttp.ClientSession(
             connector=aiohttp.TCPConnector(
                 ssl=self.ssl_context,
                 limit=self._MAX_CONNECTIONS,
-                keepalive_timeout=self._MAX_IDLE_SECONDS if keeps_connections else None,
-                force_close=not keeps_connections,
+                keepalive_timeout=None if for_writes else self._MAX_IDLE_SECONDS,
+                force_close=for_writes,
             ),
             cookie_jar=aiohttp.DummyCookieJar(),
             trace_configs=[_delivery_trace()],
+            middlewares=[_send_once] if for_writes else [],
         )
 
     async def _request(
@@ -660,7 +666,7 @@ class OpenProjectClient:
         request_headers = await self._request_headers()
 
         async with (
-            self._new_session(keeps_connections=False)
+            self._new_session(for_writes=True)
             if is_write
             else session_of(self, self._new_session)
         ) as session:
@@ -688,7 +694,6 @@ class OpenProjectClient:
                             if (
                                 response.status in (307, 308)
                                 and _origin(target) == _origin(url)
-                                and not delivery.is_resent
                                 and attempt < self._MAX_RETRIES - 1
                             ):
                                 attempt += 1
@@ -696,7 +701,7 @@ class OpenProjectClient:
                                 safe_url = self._without_credentials(url)
                                 continue
                             raise self._redirected(
-                                method, target, response.status, delivery, is_write
+                                method, target, response.status, is_write
                             )
                         body = (await response.read()).decode(errors="replace")
                         logger.debug(f"Response status: {response.status}")
@@ -711,11 +716,7 @@ class OpenProjectClient:
                     failure = f"API Error {response.status}: {body}"
 
                 status = delivery.status
-                is_refused = (
-                    status is not None
-                    and 400 <= status < 500
-                    and not (is_write and delivery.is_resent)
-                )
+                is_refused = status is not None and 400 <= status < 500
                 if is_write and delivery.reached_server and not is_refused:
                     raise self._unconfirmed(method, status, failure)
                 if body is not None and status is not None:
@@ -753,7 +754,6 @@ class OpenProjectClient:
         method: str,
         target: str,
         status: int,
-        delivery: _Delivery,
         is_write: bool,
     ) -> Exception:
         """Build the error for a redirect that a request other than GET cannot follow.
@@ -768,7 +768,7 @@ class OpenProjectClient:
             "Correct OPENPROJECT_URL: it must be the address that OpenProject answers "
             "on without a redirect."
         )
-        if is_write and (delivery.is_resent or status in (302, 303)):
+        if is_write and status in (302, 303):
             return self._unconfirmed(method, None, f"{failure} {hint}")
         return Exception(f"{failure} Nothing was written. {hint}")
 
