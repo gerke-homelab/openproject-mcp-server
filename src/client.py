@@ -109,6 +109,7 @@ class _Delivery:
 
     sends: int = 0
     status: int | None = None
+    redirected_to: str = ""
 
     @property
     def reached_server(self) -> bool:
@@ -139,13 +140,19 @@ def _origin(url: str) -> str:
 
 
 def _delivery_trace() -> aiohttp.TraceConfig:
-    """Count each send in the request's ``_Delivery``."""
+    """Record the sends and the followed redirect in the request's ``_Delivery``."""
 
     async def count_send(session: Any, context: Any, params: Any) -> None:
         context.trace_request_ctx.sends += 1
 
+    async def note_redirect(session: Any, context: Any, params: Any) -> None:
+        context.trace_request_ctx.redirected_to = _redirect_target(
+            str(params.url), params.response.headers.get("Location", "")
+        )
+
     trace = aiohttp.TraceConfig()
     trace.on_request_headers_sent.append(count_send)
+    trace.on_request_redirect.append(note_redirect)
     return trace
 
 
@@ -651,6 +658,13 @@ class OpenProjectClient:
                     raise self._unconfirmed(method, status, failure)
                 if body is not None and status is not None:
                     failure = self._format_error_message(status, body)
+                    actual = _origin(delivery.redirected_to)
+                    if actual and actual != _origin(url):
+                        failure += (
+                            f"\n\nOPENPROJECT_URL redirects to {actual}, and the API "
+                            f"key is not sent to another address. Correct "
+                            f"OPENPROJECT_URL."
+                        )
                 if is_refused and status != 429 and (is_write or body is not None):
                     raise Exception(failure)
                 if is_write and not delivery.reached_server:

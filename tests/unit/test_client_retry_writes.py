@@ -586,6 +586,26 @@ async def test_write_with_a_301_on_the_same_origin_is_an_error():
     assert server.requests == ["POST"]
 
 
+@pytest.mark.parametrize("status", [401, 403, 404])
+async def test_get_refused_at_another_origin_names_the_url_to_configure(status):
+    async with FakeOpenProject([reply(status)]) as other:
+        location = f"Location: http://localhost:{other.port}/api/v3/items/1\r\n"
+        async with FakeOpenProject([reply(302, headers=location)]) as server:
+            with pytest.raises(Exception) as error:
+                await _call(server, "GET")
+    assert str(error.value).endswith(
+        f"OPENPROJECT_URL redirects to http://localhost:{other.port}, and the API key "
+        f"is not sent to another address. Correct OPENPROJECT_URL."
+    )
+
+
+async def test_get_refused_on_the_same_origin_does_not_blame_the_url():
+    async with FakeOpenProject([_moved(302), reply(401)]) as server:
+        with pytest.raises(Exception, match="API Error 401") as error:
+            await _call(server, "GET")
+    assert "OPENPROJECT_URL" not in str(error.value)
+
+
 async def test_preferences_are_written_at_the_address_that_does_not_redirect():
     client = _client(1)
     client._request = AsyncMock(return_value={"timeZone": "Etc/UTC"})
