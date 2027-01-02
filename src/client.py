@@ -27,7 +27,7 @@ import truststore
 
 from src.time_limit import SETTING, TimeLimit, current_time_limit, describe_seconds
 from src.utils.concurrency import wait_before_repeat
-from src.utils.id_filters import ID_LIST_SHAPE
+from src.utils.id_filters import ID_LIST_SHAPE, id_filter
 from src.utils.list_fields import read_list_page
 from src.utils.sessions import session_of
 
@@ -1411,18 +1411,7 @@ class OpenProjectClient:
         Raises:
             ValueError: Names the IDs that were not found or lack the right
         """
-        filters = quote(
-            json.dumps(
-                [
-                    {
-                        "id": {
-                            "operator": "=",
-                            "values": [str(i) for i in work_package_ids],
-                        }
-                    }
-                ]
-            )
-        )
+        filters = quote(json.dumps(id_filter("id", "relations", work_package_ids)))
         try:
             result = await self._request(
                 "GET",

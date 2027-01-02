@@ -11,6 +11,7 @@ from src.time_limit import SETTING
 from src.utils.hal import activity_author, link_target
 
 __all__ = [
+    "RELATION_WORDS",
     "change_texts",
     "comment_text",
     "duration_hours",
@@ -42,7 +43,7 @@ _DECISION_WORD_RE = _re.compile(
     r"\b(?:agreed|approved|chose|chosen|decided|decisions?|rejected)\b", _re.IGNORECASE
 )
 
-_RELATION_WORDS = {
+RELATION_WORDS = {
     "blocked": "blocked by",
     "duplicated": "duplicated by",
     "partof": "part of",
@@ -68,7 +69,7 @@ def format_incomplete(result: dict[str, Any]) -> str:
 
 
 def _relation_words(relation_type: str) -> str:
-    return _RELATION_WORDS.get(relation_type, relation_type)
+    return RELATION_WORDS.get(relation_type, relation_type)
 
 
 def format_relation(rel: dict[str, Any]) -> str:
