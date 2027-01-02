@@ -261,12 +261,8 @@ def _make_wp(*, custom_fields=None, description="A description.", parent=True):
     return wp
 
 
-def _make_form(labels=None):
-    schema = {}
-    if labels:
-        for key, label in labels.items():
-            schema[key] = {"name": label}
-    return {"_embedded": {"schema": schema}}
+def _make_schema(labels=None):
+    return {key: {"name": label} for key, label in (labels or {}).items()}
 
 
 def _make_relation(rel_type, reverse_type, to_id, to_subject):
@@ -277,10 +273,10 @@ def _make_relation(rel_type, reverse_type, to_id, to_subject):
 
 def test_format_full_response():
     wp = _make_wp(custom_fields={"customField3": "5"})
-    form = _make_form({"customField3": "Story Points"})
+    schema = _make_schema({"customField3": "Story Points"})
     relations = [_make_relation("blocks", "blocked", 930, "get_work_package tool")]
     activities = [activity(1, 5, "Scoped out the approach.")]
-    result = format_work_package_detail(wp, form, relations, activities)
+    result = format_work_package_detail(wp, schema, relations, activities)
 
     assert "## WP #929:" in result
     assert "Phase J" in result
@@ -305,8 +301,8 @@ def test_format_full_response():
 def test_format_empty_sections():
     wp = _make_wp(description=None, parent=False)
     wp.pop("description", None)
-    form = _make_form()
-    result = format_work_package_detail(wp, form, [], [])
+    schema = _make_schema()
+    result = format_work_package_detail(wp, schema, [], [])
 
     assert "### Description" in result
     assert "_No description._" in result
@@ -318,7 +314,7 @@ def test_format_empty_sections():
     assert "_No comments._" in result
 
 
-def test_format_form_fetch_failed():
+def test_format_schema_fetch_failed():
     wp = _make_wp(custom_fields={"customField3": "5"})
     result = format_work_package_detail(wp, None, [], [])
     assert "### Custom Fields" in result
@@ -327,21 +323,21 @@ def test_format_form_fetch_failed():
 
 def test_format_relations_fetch_failed():
     wp = _make_wp()
-    form = _make_form()
-    result = format_work_package_detail(wp, form, None, [])
+    schema = _make_schema()
+    result = format_work_package_detail(wp, schema, None, [])
     assert "### Relations" in result
     assert "_Unavailable (fetch error)._" in result
 
 
 def test_format_activities_fetch_failed():
     wp = _make_wp()
-    form = _make_form()
-    result = format_work_package_detail(wp, form, [], None)
+    schema = _make_schema()
+    result = format_work_package_detail(wp, schema, [], None)
     assert "### Activity" in result
     assert "_Unavailable (fetch error)._" in result
 
 
-def _wp_payload():
+def _wp_payload(**relations):
     return {
         "id": 929,
         "subject": "Phase J — tool catalog",
@@ -355,8 +351,10 @@ def _wp_payload():
             "status": {"name": "New", "isClosed": False},
             "type": {"name": "Feature"},
             "priority": {"name": "High"},
+            "relations": {**_relations_payload(), **relations},
         },
         "_links": {
+            "schema": {"href": "/api/v3/work_packages/schemas/50-4"},
             "assignee": link("users", 5, "Tom Gerke"),
             "author": link("users", 5, "Tom Gerke"),
             "project": {
@@ -368,8 +366,8 @@ def _wp_payload():
     }
 
 
-def _form_payload():
-    return {"_embedded": {"schema": {"customField3": {"name": "Story Points"}}}}
+def _schema_payload():
+    return {"_type": "Schema", "customField3": {"name": "Story Points"}}
 
 
 def _relations_payload():
@@ -393,10 +391,7 @@ async def test_get_work_package_full():
     with patch("src.tools.work_packages.get_client") as mock_get_client:
         mock_client = AsyncMock()
         mock_client.get_work_package = AsyncMock(return_value=_wp_payload())
-        mock_client._request = AsyncMock(return_value=_form_payload())
-        mock_client.list_work_package_relations = AsyncMock(
-            return_value=_relations_payload()
-        )
+        mock_client._request = AsyncMock(return_value=_schema_payload())
         mock_client.get_work_package_activities = AsyncMock(
             return_value=_activities_payload()
         )
@@ -417,10 +412,7 @@ async def test_get_work_package_names_comment_authors():
     with patch("src.tools.work_packages.get_client") as mock_get_client:
         mock_client = AsyncMock()
         mock_client.get_work_package = AsyncMock(return_value=_wp_payload())
-        mock_client._request = AsyncMock(return_value=_form_payload())
-        mock_client.list_work_package_relations = AsyncMock(
-            return_value=_relations_payload()
-        )
+        mock_client._request = AsyncMock(return_value=_schema_payload())
         mock_client.get_work_package_activities = AsyncMock(
             return_value=_activities_payload()
         )
@@ -440,11 +432,8 @@ async def test_get_work_package_names_comment_authors():
 async def test_get_work_package_says_when_relations_are_incomplete():
     with patch("src.tools.work_packages.get_client") as mock_get_client:
         mock_client = AsyncMock()
-        mock_client.get_work_package = AsyncMock(return_value=_wp_payload())
-        mock_client._request = AsyncMock(return_value=_form_payload())
-        mock_client.list_work_package_relations = AsyncMock(
-            return_value={**_relations_payload(), "total": 9}
-        )
+        mock_client.get_work_package = AsyncMock(return_value=_wp_payload(total=9))
+        mock_client._request = AsyncMock(return_value=_schema_payload())
         mock_client.get_work_package_activities = AsyncMock(return_value=collection())
         mock_get_client.return_value = mock_client
 
@@ -493,19 +482,16 @@ async def test_list_shows_an_empty_assignee_link_as_unassigned():
 
 def test_empty_formattable_custom_field_shows_a_dash():
     wp = _make_wp(custom_fields={"customField3": FORMATTABLE_EMPTY})
-    form = _make_form({"customField3": "Notes"})
-    result = format_work_package_detail(wp, form, [], [])
+    schema = _make_schema({"customField3": "Notes"})
+    result = format_work_package_detail(wp, schema, [], [])
     assert "| Notes | customField3 | — |" in result
 
 
-async def test_get_work_package_form_fails():
+async def test_get_work_package_schema_fails():
     with patch("src.tools.work_packages.get_client") as mock_get_client:
         mock_client = AsyncMock()
         mock_client.get_work_package = AsyncMock(return_value=_wp_payload())
-        mock_client._request = AsyncMock(side_effect=Exception("form fetch failed"))
-        mock_client.list_work_package_relations = AsyncMock(
-            return_value=_relations_payload()
-        )
+        mock_client._request = AsyncMock(side_effect=Exception("schema fetch failed"))
         mock_client.get_work_package_activities = AsyncMock(
             return_value=_activities_payload()
         )
@@ -518,14 +504,13 @@ async def test_get_work_package_form_fails():
         assert "blocks" in result  # relations still present
 
 
-async def test_get_work_package_relations_fail():
+async def test_get_work_package_without_relations_in_the_answer():
     with patch("src.tools.work_packages.get_client") as mock_get_client:
         mock_client = AsyncMock()
-        mock_client.get_work_package = AsyncMock(return_value=_wp_payload())
-        mock_client._request = AsyncMock(return_value=_form_payload())
-        mock_client.list_work_package_relations = AsyncMock(
-            side_effect=Exception("relations failed")
-        )
+        wp = _wp_payload()
+        del wp["_embedded"]["relations"]
+        mock_client.get_work_package = AsyncMock(return_value=wp)
+        mock_client._request = AsyncMock(return_value=_schema_payload())
         mock_client.get_work_package_activities = AsyncMock(
             return_value=_activities_payload()
         )
@@ -541,10 +526,7 @@ async def test_get_work_package_activities_fail():
     with patch("src.tools.work_packages.get_client") as mock_get_client:
         mock_client = AsyncMock()
         mock_client.get_work_package = AsyncMock(return_value=_wp_payload())
-        mock_client._request = AsyncMock(return_value=_form_payload())
-        mock_client.list_work_package_relations = AsyncMock(
-            return_value=_relations_payload()
-        )
+        mock_client._request = AsyncMock(return_value=_schema_payload())
         mock_client.get_work_package_activities = AsyncMock(
             side_effect=Exception("activities failed")
         )

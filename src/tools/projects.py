@@ -8,6 +8,7 @@ from pydantic import Field
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ClearableInput, ToolInput
+from src.utils.concurrency import started
 from src.utils.formatting import (
     format_error,
     format_failure,
@@ -371,14 +372,12 @@ async def get_subprojects(parent_id: int) -> str:
     try:
         client = get_client()
 
-        # Validate parent project exists
-        try:
-            parent_project = await client.get_project(parent_id)
-        except Exception as e:
-            return format_error(f"Parent project #{parent_id} not found: {e!s}")
-
-        # Get subprojects
-        result = await client.get_subprojects(parent_id)
+        async with started(client.get_subprojects(parent_id)) as read_children:
+            try:
+                parent_project = await client.get_project(parent_id)
+            except Exception as e:
+                return format_error(f"Parent project #{parent_id} not found: {e!s}")
+            result = await read_children()
         subprojects = result.get("_embedded", {}).get("elements", [])
 
         if not subprojects:

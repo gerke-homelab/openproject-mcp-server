@@ -373,7 +373,7 @@ def format_work_package_list(
 
 def format_work_package_detail(
     wp: dict,
-    form: dict | None,
+    schema: dict | None,
     relations: list[dict] | None,
     activities: list[dict] | None,
     user_names: dict[str, str] | None = None,
@@ -384,7 +384,7 @@ def format_work_package_detail(
 
     Args:
         wp: Raw WP API dict.
-        form: Raw form API response for custom field label resolution, or None if fetch failed.
+        schema: Work package schema that names the custom fields, or None if fetch failed.
         relations: List of relation dicts, or None if fetch failed (empty list = no relations).
         activities: List of activity dicts, or None if fetch failed (empty list = no activity).
         user_names: Names of activity authors by user ID.
@@ -466,10 +466,9 @@ def format_work_package_detail(
 
     # --- Custom Fields ---
     text += "\n### Custom Fields\n"
-    if form is None:
+    if schema is None:
         text += "_Unavailable (fetch error)._\n"
     else:
-        schema = form.get("_embedded", {}).get("schema", {})
         cf_keys = [k for k in wp if _CUSTOM_FIELD_RE.match(k)]
         if not cf_keys:
             text += "_None._\n"

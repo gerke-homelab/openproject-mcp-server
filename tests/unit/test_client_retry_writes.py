@@ -184,20 +184,12 @@ AMBIGUOUS = [
 
 
 @pytest.mark.parametrize("fault", AMBIGUOUS, ids=str)
-@pytest.mark.parametrize("method", ["POST", "PATCH"])
+@pytest.mark.parametrize("method", WRITES)
 async def test_write_that_may_be_done_is_sent_once_and_reported_unknown(method, fault):
     async with FakeOpenProject([fault]) as server:
         with pytest.raises(UnconfirmedWriteError, match=r"unknown.*before you repeat"):
             await _call(server, method)
     assert server.requests == [method]
-    assert server.commits <= 1
-
-
-@pytest.mark.parametrize("fault", AMBIGUOUS, ids=str)
-async def test_delete_that_may_be_done_is_reported_unknown(fault):
-    async with FakeOpenProject([fault]) as server:
-        with pytest.raises(UnconfirmedWriteError, match=r"unknown.*before you repeat"):
-            await _call(server, "DELETE")
     assert server.commits <= 1
 
 
@@ -413,14 +405,6 @@ async def test_redirect_after_a_committed_create_is_unknown():
             await _call(server, "POST")
     assert server.commits == 1
     assert server.requests == ["POST"]
-
-
-async def test_redirect_after_a_resent_delete_is_unknown():
-    faults = [DROP_AFTER_COMMIT, reply(301, headers="Location: /login\r\n")]
-    async with FakeOpenProject(faults) as server:
-        with pytest.raises(UnconfirmedWriteError, match="unknown"):
-            await _call(server, "DELETE")
-    assert server.requests == ["DELETE", "DELETE"]
 
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
@@ -647,7 +631,7 @@ class RemoteUser:
 
 
 @pytest.mark.parametrize("fault", AMBIGUOUS, ids=str)
-@pytest.mark.parametrize("method", ["POST", "PATCH", "UPLOAD"])
+@pytest.mark.parametrize("method", [*WRITES, "UPLOAD"])
 async def test_a_users_write_with_an_unknown_result_is_sent_once(method, fault):
     async with FakeOpenProject([fault]) as server:
         user = RemoteUser(server.port)
@@ -665,13 +649,6 @@ async def test_a_users_write_refused_with_401_is_sent_once_and_asks_for_a_login(
     assert not isinstance(error.value, UnconfirmedWriteError)
     assert len(server.requests) == user.fetches == 1
     assert server.commits == 0
-
-
-async def test_a_delete_that_was_resent_and_got_401_is_unknown():
-    async with FakeOpenProject([DROP_AFTER_COMMIT, reply(401)]) as server:
-        with pytest.raises(UnconfirmedWriteError, match="401"):
-            await RemoteUser(server.port).send("DELETE")
-    assert server.requests == ["DELETE", "DELETE"]
 
 
 @pytest.mark.parametrize("method", ["GET", *WRITES, "UPLOAD"])

@@ -12,6 +12,7 @@ import secrets
 import sys
 import threading
 import time
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -24,6 +25,7 @@ EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange"
 MCP_CLIENT = "mcp-client"
 OPENPROJECT_CLIENT = "openproject-client"
 LINKED_USERS = {"alice", "bob"}
+CONNECTION = "X-Test-Connection"
 
 
 class _Server(ThreadingHTTPServer):
@@ -47,6 +49,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _handle(self) -> None:
         raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        self.headers[CONNECTION] = str(self.client_address[1])
         status, headers, body = self.server.owner.respond(  # type: ignore[attr-defined]
             self.command, self.path, self.headers, raw
         )
@@ -233,7 +236,10 @@ class FakeIdentityProvider:
 
 
 class FakeOpenProject:
-    """Answers every API path with the identity of the caller."""
+    """Answers every API path with the identity of the caller, and sets a cookie.
+
+    ``resources`` gives other answers for a path, built from the caller's name.
+    """
 
     def __init__(self, provider: FakeIdentityProvider, port: int = 0) -> None:
         self.provider = provider
@@ -241,6 +247,9 @@ class FakeOpenProject:
         self.requests: list[tuple[str, str]] = []
         self.api_keys: dict[str, str] = {}
         self.delay = 0.0
+        self.resources: dict[str, Callable[[str], dict]] = {}
+        self.callers_by_connection: dict[str, list[str]] = {}
+        self.cookies: set[str] = set()
         self._server = _Server(self, port)
         self.url = self._server.url
 
@@ -268,16 +277,21 @@ class FakeOpenProject:
         self.callers.append(caller or "refused")
         if caller is None:
             return _json({"_type": "Error", "message": "Wrong credentials."}, 401)
-        return _json(
-            {
-                "_type": "User",
-                "id": 1,
-                "name": caller,
-                "login": caller,
-                "status": "active",
-                "instanceVersion": "17.7.2",
-            }
-        )
+        self.cookies.add(headers.get("Cookie", ""))
+        connection = headers[CONNECTION]
+        self.callers_by_connection.setdefault(connection, []).append(caller)
+        path = urlsplit(target).path.removeprefix("/api/v3")
+        user = {
+            "_type": "User",
+            "id": 1,
+            "name": caller,
+            "login": caller,
+            "status": "active",
+            "instanceVersion": "17.7.2",
+        }
+        answer = self.resources[path](caller) if path in self.resources else user
+        cookie = {"Set-Cookie": f"login={caller}; Path=/"}
+        return 200, {"Content-Type": "application/json"} | cookie, answer
 
 
 if __name__ == "__main__":

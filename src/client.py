@@ -4,7 +4,6 @@ OpenProject API Client
 A comprehensive async client for OpenProject API v3 with proxy support.
 """
 
-import asyncio
 import base64
 import json
 import logging
@@ -23,7 +22,9 @@ from urllib.parse import quote, urljoin, urlsplit
 import aiohttp
 import truststore
 
+from src.utils.concurrency import wait_before_repeat
 from src.utils.id_filters import ID_LIST_SHAPE
+from src.utils.sessions import session_of
 
 # Configure logging
 logger = logging.getLogger(__name__)
@@ -111,23 +112,15 @@ class UnconfirmedWriteError(Exception):
 
 @dataclass
 class _Delivery:
-    """What the HTTP layer saw of one request.
+    """What the HTTP layer saw of one request."""
 
-    aiohttp itself sends a DELETE again when the connection breaks, so one
-    request can go out more than once.
-    """
-
-    sends: int = 0
+    is_sent: bool = False
     status: int | None = None
     redirected_to: str = ""
 
     @property
     def reached_server(self) -> bool:
-        return self.sends > 0 or self.status is not None
-
-    @property
-    def is_resent(self) -> bool:
-        return self.sends > 1
+        return self.is_sent or self.status is not None
 
 
 def _redirect_target(url: str, location: str) -> str:
@@ -150,10 +143,10 @@ def _origin(url: str) -> str:
 
 
 def _delivery_trace() -> aiohttp.TraceConfig:
-    """Record the sends and the followed redirect in the request's ``_Delivery``."""
+    """Record the send and the followed redirect in the request's ``_Delivery``."""
 
-    async def count_send(session: Any, context: Any, params: Any) -> None:
-        context.trace_request_ctx.sends += 1
+    async def note_send(session: Any, context: Any, params: Any) -> None:
+        context.trace_request_ctx.is_sent = True
 
     async def note_redirect(session: Any, context: Any, params: Any) -> None:
         context.trace_request_ctx.redirected_to = _redirect_target(
@@ -161,9 +154,22 @@ def _delivery_trace() -> aiohttp.TraceConfig:
         )
 
     trace = aiohttp.TraceConfig()
-    trace.on_request_headers_sent.append(count_send)
+    trace.on_request_headers_sent.append(note_send)
     trace.on_request_redirect.append(note_redirect)
     return trace
+
+
+async def _send_once(
+    request: aiohttp.ClientRequest, send: aiohttp.ClientHandlerType
+) -> aiohttp.ClientResponse:
+    """Keep aiohttp from sending a write again after a broken connection.
+
+    aiohttp does this for a DELETE or PUT, and only after these two errors.
+    """
+    try:
+        return await send(request)
+    except (aiohttp.ClientOSError, aiohttp.ServerDisconnectedError) as e:
+        raise aiohttp.ClientConnectionError(str(e)) from e
 
 
 def _prepare_custom_fields(custom_fields: dict | None, schema: dict) -> dict:
@@ -471,6 +477,9 @@ class OpenProjectClient:
     # Base for exponential backoff (seconds): 1, 2, 4, ... per attempt.
     _BACKOFF_BASE: ClassVar[float] = 1.0
     _MAX_RETRY_AFTER: ClassVar[float] = 30.0
+    _TIMEOUT_SECONDS: ClassVar[float] = 30.0
+    _MAX_CONNECTIONS: ClassVar[int] = 5
+    _MAX_IDLE_SECONDS: ClassVar[float] = 2.0
 
     def __init__(
         self,
@@ -567,6 +576,29 @@ class OpenProjectClient:
         backoff: float = cls._BACKOFF_BASE * (2**attempt)
         return backoff
 
+    def _new_session(self, for_writes: bool = False) -> aiohttp.ClientSession:
+        """Open a session that stores no cookies.
+
+        With a session cookie, OpenProject could use the login of the cookie in
+        place of the credential in the header.
+
+        A server can close a kept connection at any moment. A request that meets
+        this is lost, and looks like one whose answer was lost. A read can be
+        repeated then, but a write cannot, so a session ``for_writes`` keeps no
+        connections. It also sends each request only once.
+        """
+        return aiohttp.ClientSession(
+            connector=aiohttp.TCPConnector(
+                ssl=self.ssl_context,
+                limit=self._MAX_CONNECTIONS,
+                keepalive_timeout=None if for_writes else self._MAX_IDLE_SECONDS,
+                force_close=for_writes,
+            ),
+            cookie_jar=aiohttp.DummyCookieJar(),
+            trace_configs=[_delivery_trace()],
+            middlewares=[_send_once] if for_writes else [],
+        )
+
     async def _request(
         self, method: str, endpoint: str, data: dict | None = None
     ) -> dict:
@@ -591,7 +623,7 @@ class OpenProjectClient:
         return await self._send(
             method,
             endpoint,
-            aiohttp.ClientTimeout(total=30),
+            aiohttp.ClientTimeout(total=self._TIMEOUT_SECONDS),
             lambda headers: {"headers": headers, "json": data},
         )
 
@@ -633,10 +665,10 @@ class OpenProjectClient:
         logger.debug(f"API Request: {method} {safe_url}")
         request_headers = await self._request_headers()
 
-        async with aiohttp.ClientSession(
-            connector=aiohttp.TCPConnector(ssl=self.ssl_context),
-            timeout=timeout,
-            trace_configs=[_delivery_trace()],
+        async with (
+            self._new_session(for_writes=True)
+            if is_write
+            else session_of(self, self._new_session)
         ) as session:
             attempt = 0
             while True:
@@ -648,6 +680,7 @@ class OpenProjectClient:
                     "url": url,
                     "allow_redirects": method == "GET",
                     "trace_request_ctx": delivery,
+                    "timeout": timeout,
                     **build_content(request_headers),
                 }
                 if self.proxy:
@@ -661,7 +694,6 @@ class OpenProjectClient:
                             if (
                                 response.status in (307, 308)
                                 and _origin(target) == _origin(url)
-                                and not delivery.is_resent
                                 and attempt < self._MAX_RETRIES - 1
                             ):
                                 attempt += 1
@@ -669,7 +701,7 @@ class OpenProjectClient:
                                 safe_url = self._without_credentials(url)
                                 continue
                             raise self._redirected(
-                                method, target, response.status, delivery, is_write
+                                method, target, response.status, is_write
                             )
                         body = (await response.read()).decode(errors="replace")
                         logger.debug(f"Response status: {response.status}")
@@ -684,11 +716,7 @@ class OpenProjectClient:
                     failure = f"API Error {response.status}: {body}"
 
                 status = delivery.status
-                is_refused = (
-                    status is not None
-                    and 400 <= status < 500
-                    and not (is_write and delivery.is_resent)
-                )
+                is_refused = status is not None and 400 <= status < 500
                 if is_write and delivery.reached_server and not is_refused:
                     raise self._unconfirmed(method, status, failure)
                 if body is not None and status is not None:
@@ -719,14 +747,13 @@ class OpenProjectClient:
                     f"{method} {safe_url}: {failure}; "
                     f"retry {attempt}/{self._MAX_RETRIES - 1} in {delay:.1f}s"
                 )
-                await asyncio.sleep(delay)
+                await wait_before_repeat(delay)
 
     def _redirected(
         self,
         method: str,
         target: str,
         status: int,
-        delivery: _Delivery,
         is_write: bool,
     ) -> Exception:
         """Build the error for a redirect that a request other than GET cannot follow.
@@ -741,7 +768,7 @@ class OpenProjectClient:
             "Correct OPENPROJECT_URL: it must be the address that OpenProject answers "
             "on without a redirect."
         )
-        if is_write and (delivery.is_resent or status in (302, 303)):
+        if is_write and status in (302, 303):
             return self._unconfirmed(method, None, f"{failure} {hint}")
         return Exception(f"{failure} Nothing was written. {hint}")
 
@@ -1489,13 +1516,7 @@ class OpenProjectClient:
         Returns:
             Dict: Updated time entry data
         """
-        # First get current time entry to get lock version
-        current_te = await self._request("GET", f"/time_entries/{time_entry_id}")
-
-        # Prepare payload with lock version
-        payload = {"lockVersion": current_te.get("lockVersion", 0)}
-
-        # Add fields to update
+        payload: dict[str, Any] = {}
         if "hours" in data:
             payload["hours"] = f"PT{data['hours']}H"
         if "spent_on" in data:
@@ -1834,17 +1855,7 @@ class OpenProjectClient:
         Returns:
             Dict: Updated membership data
         """
-        # First get current membership to get lock version if needed
-        try:
-            current_membership = await self.get_membership(membership_id)
-            lock_version = current_membership.get("lockVersion", 0)
-        except Exception:
-            lock_version = 0
-
-        # Prepare payload with lock version
-        payload = {"lockVersion": lock_version}
-
-        # Add fields to update
+        payload: dict[str, Any] = {}
         if "role_ids" in data:
             if "_links" not in payload:
                 payload["_links"] = {}
@@ -2104,13 +2115,7 @@ class OpenProjectClient:
         Returns:
             Dict: Updated news entry data
         """
-        # First get current news to get lock version
-        current_news = await self.get_news_item(news_id)
-
-        # Prepare payload with lock version
-        payload = {"lockVersion": current_news.get("lockVersion", 0)}
-
-        # Add fields to update
+        payload: dict[str, Any] = {}
         if "title" in data:
             payload["title"] = data["title"]
         if "summary" in data:
@@ -2374,10 +2379,8 @@ class OpenProjectClient:
         return await self._request("GET", f"/versions/{version_id}")
 
     async def update_version(self, version_id: int, data: dict) -> dict:
-        """Update a version. Auto-fetches lockVersion."""
-        current = await self.get_version(version_id)
-        lock_version = current.get("lockVersion", 0)
-        payload: dict = {"lockVersion": lock_version}
+        """Update a version."""
+        payload: dict = {}
         if "name" in data:
             payload["name"] = data["name"]
         if "description" in data:
@@ -2439,10 +2442,8 @@ class OpenProjectClient:
         return await self._request("POST", "/users", payload)
 
     async def update_user(self, user_id: int, data: dict) -> dict:
-        """Update an existing user (admin only). Auto-fetches lockVersion."""
-        current = await self.get_user(user_id)
-        lock_version = current.get("lockVersion", 0)
-        payload: dict = {"lockVersion": lock_version}
+        """Update an existing user (admin only)."""
+        payload: dict = {}
         if "first_name" in data:
             payload["firstName"] = data["first_name"]
         if "last_name" in data:
@@ -2555,9 +2556,7 @@ class OpenProjectClient:
 
     async def update_document(self, document_id: int, data: dict) -> dict:
         """Update a document's title or description."""
-        current = await self.get_document(document_id)
-        lock_version = current.get("lockVersion", 0)
-        payload: dict = {"lockVersion": lock_version}
+        payload: dict = {}
         if "title" in data:
             payload["title"] = data["title"]
         if "description" in data:
