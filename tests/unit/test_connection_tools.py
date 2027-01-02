@@ -39,6 +39,12 @@ async def test_test_connection_names_the_user_and_the_instance():
     )
 
 
+async def test_test_connection_reads_the_user_id_from_a_link_with_a_slash_at_the_end():
+    user = {"href": "/api/v3/users/42/", "title": "Ada Lovelace"}
+    text = await _test_connection(ROOT | {"_links": {"user": user}})
+    assert "**User**: Ada Lovelace (ID 42)\n" in text
+
+
 @pytest.mark.parametrize(
     ("missing", "line"), [("coreVersion", "Core Version"), ("_links", "User")]
 )

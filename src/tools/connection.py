@@ -4,6 +4,7 @@ from fastmcp.exceptions import ToolError
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
+from src.utils.hal import link_target
 from src.utils.tool_errors import tool_errors
 
 
@@ -18,10 +19,9 @@ async def test_connection() -> str:
         client = get_client()
         result = await client.test_connection()
 
-        user = result.get("_links", {}).get("user") or {}
-        user_id = (user.get("href") or "").rsplit("/", 1)[-1]
+        user = link_target(result, "user")
         facts = {
-            "User": f"{user['title']} (ID {user_id})" if user.get("title") else None,
+            "User": f"{user.title} (ID {user.id})" if user.title else None,
             "Instance": result.get("instanceName"),
             "Core Version": result.get("coreVersion"),
         }
