@@ -3,6 +3,7 @@
 import importlib
 import inspect
 import pkgutil
+from datetime import date
 from types import UnionType
 from typing import Literal, Union, get_args, get_origin
 from unittest.mock import AsyncMock, patch
@@ -50,7 +51,13 @@ def _sample(name, annotation):
                 for key, field in annotation.model_fields.items()
             }
         )
-    return {int: 1, float: 1.0, bool: True, str: "sample-text"}[annotation]
+    return {
+        int: 1,
+        float: 1.0,
+        bool: True,
+        str: "sample-text",
+        date: date(2027, 2, 9),
+    }[annotation]
 
 
 def _find_tool(name):

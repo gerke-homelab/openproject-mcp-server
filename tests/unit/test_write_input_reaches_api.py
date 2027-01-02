@@ -404,7 +404,7 @@ async def test_preference_is_sent_under_its_api_name(fields, sent):
     text, writes = await _run(
         update_my_preferences, UpdateMyPreferencesInput(**fields), sent
     )
-    assert writes == [("PATCH", "/my_preferences", sent)]
+    assert writes == [("PATCH", "/users/me/preferences", sent)]
     assert "✅" in text
 
 
