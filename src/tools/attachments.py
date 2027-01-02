@@ -7,7 +7,7 @@ from pydantic import Field
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
-from src.utils.formatting import format_error, format_success
+from src.utils.formatting import format_error, format_failure, format_success
 
 _VALID_CONTAINERS = {"work_packages", "wiki_pages", "projects"}
 
@@ -82,7 +82,7 @@ async def upload_attachment(input: UploadAttachmentInput) -> str:
             result += f"\n**Size**: {size:,} bytes"
         return result
     except Exception as e:
-        return format_error(f"Failed to upload attachment: {e!s}")
+        return format_failure("upload attachment", e)
 
 
 @tracked_tool(tags={"read", "attachments", "attachments-read", "list_attachments"})
@@ -173,4 +173,4 @@ async def delete_attachment(attachment_id: int) -> str:
         await client.delete_attachment(attachment_id)
         return format_success(f"Attachment #{attachment_id} deleted.")
     except Exception as e:
-        return format_error(f"Failed to delete attachment: {e!s}")
+        return format_failure("delete attachment", e)

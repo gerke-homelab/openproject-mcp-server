@@ -9,6 +9,7 @@ from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.utils.formatting import (
     format_error,
+    format_failure,
     format_page_footer,
     format_success,
     validate_pagination,
@@ -115,7 +116,7 @@ async def create_placeholder_user(name: str) -> str:
         return text
 
     except Exception as e:
-        return format_error(f"Failed to create placeholder user: {e!s}")
+        return format_failure("create placeholder user", e)
 
 
 @tracked_tool(
@@ -144,9 +145,7 @@ async def update_placeholder_user(placeholder_id: int, name: str) -> str:
         return text
 
     except Exception as e:
-        return format_error(
-            f"Failed to update placeholder user #{placeholder_id}: {e!s}"
-        )
+        return format_failure(f"update placeholder user #{placeholder_id}", e)
 
 
 @tracked_tool(
@@ -173,10 +172,8 @@ async def delete_placeholder_user(placeholder_id: int) -> str:
         return format_success(f"Placeholder user #{placeholder_id} deleted.")
 
     except Exception as e:
-        if "403" in str(e):
+        if str(e).startswith("API Error 403"):
             return format_error(
                 "delete_placeholder_user requires administrator privileges."
             )
-        return format_error(
-            f"Failed to delete placeholder user #{placeholder_id}: {e!s}"
-        )
+        return format_failure(f"delete placeholder user #{placeholder_id}", e)

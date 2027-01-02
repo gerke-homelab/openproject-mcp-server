@@ -721,7 +721,7 @@ async def delete_work_package(work_package_id: int) -> str:
             return format_error(f"Failed to delete work package #{work_package_id}")
 
     except Exception as e:
-        return format_error(f"Failed to delete work package: {e!s}")
+        return format_failure("delete work package", e)
 
 
 @tracked_tool(tags={"read", "types", "types-read", "list_types"})

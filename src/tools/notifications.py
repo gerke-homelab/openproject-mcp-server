@@ -2,7 +2,7 @@
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
-from src.utils.formatting import format_error, format_incomplete
+from src.utils.formatting import format_error, format_failure, format_incomplete
 
 
 @tracked_tool(
@@ -87,7 +87,7 @@ async def mark_notification_read(notification_id: int) -> str:
         await client.mark_notification_read(notification_id)
         return f"✅ Notification #{notification_id} marked as read."
     except Exception as e:
-        return format_error(f"Failed to mark notification read: {e!s}")
+        return format_failure("mark notification read", e)
 
 
 @tracked_tool(
@@ -109,4 +109,4 @@ async def mark_all_notifications_read() -> str:
         await client.mark_all_notifications_read()
         return "✅ All notifications marked as read."
     except Exception as e:
-        return format_error(f"Failed to mark all notifications read: {e!s}")
+        return format_failure("mark all notifications read", e)

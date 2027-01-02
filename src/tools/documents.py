@@ -11,6 +11,7 @@ from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
 from src.utils.formatting import (
     format_error,
+    format_failure,
     format_page_footer,
     format_success,
     validate_pagination,
@@ -118,4 +119,4 @@ async def update_document(input: UpdateDocumentInput) -> str:
         return text
 
     except Exception as e:
-        return format_error(f"Failed to update document #{input.document_id}: {e!s}")
+        return format_failure(f"update document #{input.document_id}", e)

@@ -410,9 +410,9 @@ async def create_user(input: CreateUserInput) -> str:
         return text
 
     except Exception as e:
-        if "403" in str(e):
+        if str(e).startswith("API Error 403"):
             return format_error("create_user requires administrator privileges.")
-        return format_error(f"Failed to create user: {e!s}")
+        return format_failure("create user", e)
 
 
 @tracked_tool(tags={"write", "users", "users-write", "admin", "update_user"})
@@ -450,9 +450,9 @@ async def update_user(input: UpdateUserInput) -> str:
         return text
 
     except Exception as e:
-        if "403" in str(e):
+        if str(e).startswith("API Error 403"):
             return format_error("update_user requires administrator privileges.")
-        return format_error(f"Failed to update user #{input.user_id}: {e!s}")
+        return format_failure(f"update user #{input.user_id}", e)
 
 
 def _format_reminder_pause(prefs: dict) -> str:

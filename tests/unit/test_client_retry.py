@@ -23,8 +23,8 @@ class _FakeResponse:
         self._body = body if isinstance(body, str) else json.dumps(body)
         self.headers = headers or {}
 
-    async def text(self):
-        return self._body
+    async def read(self):
+        return self._body.encode()
 
 
 class _FakeSession:
@@ -123,13 +123,6 @@ def test_gives_up_after_max_retries(monkeypatch):
 def test_retry_delay_prefers_retry_after_header():
     # numeric Retry-After wins
     assert OpenProjectClient._retry_delay(2, {"Retry-After": "11"}) == 11.0
-    # non-numeric (HTTP-date) falls back to exponential
-    assert (
-        OpenProjectClient._retry_delay(
-            0, {"Retry-After": "Wed, 21 Oct 2099 07:28:00 GMT"}
-        )
-        == 1.0
-    )
     # no header → exponential
     assert OpenProjectClient._retry_delay(3, None) == 8.0
 

@@ -5,7 +5,7 @@ from pydantic import Field
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
-from src.utils.formatting import format_error, format_success
+from src.utils.formatting import format_error, format_failure, format_success
 from src.utils.hal import link_target
 
 
@@ -130,7 +130,7 @@ async def create_version(input: CreateVersionInput) -> str:
         return text
 
     except Exception as e:
-        return format_error(f"Failed to create version: {e!s}")
+        return format_failure("create version", e)
 
 
 @tracked_tool(tags={"write", "versions", "versions-write", "update_version"})
@@ -174,7 +174,7 @@ async def update_version(input: UpdateVersionInput) -> str:
         return text
 
     except Exception as e:
-        return format_error(f"Failed to update version: {e!s}")
+        return format_failure("update version", e)
 
 
 @tracked_tool(tags={"write", "versions", "versions-write", "delete_version"})
@@ -195,4 +195,4 @@ async def delete_version(version_id: int) -> str:
         await client.delete_version(version_id)
         return format_success(f"Version #{version_id} deleted successfully.")
     except Exception as e:
-        return format_error(f"Failed to delete version #{version_id}: {e!s}")
+        return format_failure(f"delete version #{version_id}", e)

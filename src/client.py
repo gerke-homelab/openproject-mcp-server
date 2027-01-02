@@ -8,13 +8,17 @@ import asyncio
 import base64
 import json
 import logging
+import math
 import os
 import re
 import ssl
-from datetime import datetime
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
+from email.utils import parsedate_to_datetime
 from typing import Any, ClassVar
-from urllib.parse import quote
+from urllib.parse import quote, urljoin, urlsplit
 
 import aiohttp
 import truststore
@@ -57,8 +61,99 @@ def _offset_to_page(offset: int | None, page_size: int | None) -> int | None:
     return max(1, (offset // page_size) + 1)
 
 
+def _retry_after_seconds(value: str) -> float | None:
+    """Return the wait that a Retry-After header asks for, or None if invalid."""
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            date = parsedate_to_datetime(value)
+            if date.tzinfo is None:
+                date = date.replace(tzinfo=UTC)
+            seconds = (date - datetime.now(UTC)).total_seconds()
+        except (TypeError, ValueError, OverflowError):
+            return None
+    return max(0.0, seconds) if math.isfinite(seconds) else None
+
+
+def without_credentials(text: str, *configured_urls: str | None) -> str:
+    """Remove ``user:password@`` from each URL in a text, for errors and logs.
+
+    The credentials of a configured URL are removed by value, so that they are
+    found also if the URL has no scheme or is not valid.
+    """
+    for url in configured_urls:
+        url = url or ""
+        credentials, at, _ = (url.partition("://")[2] or url).rpartition("@")
+        if credentials:
+            for form in (credentials, quote(credentials, safe="%:/?#[]@!$&'()*+,;=")):
+                text = text.replace(form + at, "")
+    return re.sub(r"://[^/?#\s]*@", "://", text)
+
+
 class ValueNotStoredError(ValueError):
     """A write succeeded, but the server did not store every value that was sent."""
+
+
+class UnconfirmedWriteError(Exception):
+    """A write reached the server, but no usable answer says what it did."""
+
+
+@dataclass
+class _Delivery:
+    """What the HTTP layer saw of one request.
+
+    aiohttp itself sends a DELETE again when the connection breaks, so one
+    request can go out more than once.
+    """
+
+    sends: int = 0
+    status: int | None = None
+    redirected_to: str = ""
+
+    @property
+    def reached_server(self) -> bool:
+        return self.sends > 0 or self.status is not None
+
+    @property
+    def is_resent(self) -> bool:
+        return self.sends > 1
+
+
+def _redirect_target(url: str, location: str) -> str:
+    """Return the absolute address of a redirect, or "" if it is not usable."""
+    try:
+        target = urljoin(url, location)
+        return target if urlsplit(target).netloc and location else ""
+    except ValueError:
+        return ""
+
+
+def _origin(url: str) -> str:
+    """Return the scheme, host and port of a URL, without credentials."""
+    if not url:
+        return ""
+    address = urlsplit(url)
+    default_port = {"http": ":80", "https": ":443"}.get(address.scheme, "")
+    host = address.netloc.rpartition("@")[2].lower().removesuffix(default_port)
+    return f"{address.scheme}://{host}"
+
+
+def _delivery_trace() -> aiohttp.TraceConfig:
+    """Record the sends and the followed redirect in the request's ``_Delivery``."""
+
+    async def count_send(session: Any, context: Any, params: Any) -> None:
+        context.trace_request_ctx.sends += 1
+
+    async def note_redirect(session: Any, context: Any, params: Any) -> None:
+        context.trace_request_ctx.redirected_to = _redirect_target(
+            str(params.url), params.response.headers.get("Location", "")
+        )
+
+    trace = aiohttp.TraceConfig()
+    trace.on_request_headers_sent.append(count_send)
+    trace.on_request_redirect.append(note_redirect)
+    return trace
 
 
 def _prepare_custom_fields(custom_fields: dict | None, schema: dict) -> dict:
@@ -365,6 +460,7 @@ class OpenProjectClient:
     _MAX_RETRIES: ClassVar[int] = 4
     # Base for exponential backoff (seconds): 1, 2, 4, ... per attempt.
     _BACKOFF_BASE: ClassVar[float] = 1.0
+    _MAX_RETRY_AFTER: ClassVar[float] = 30.0
 
     def __init__(
         self,
@@ -410,11 +506,16 @@ class OpenProjectClient:
             "User-Agent": f"OpenProject-MCP/{__version__}",
         }
 
-        logger.info(f"OpenProject Client initialized for: {self.base_url}")
+        logger.info(
+            f"OpenProject Client initialized for: {self._without_credentials(self.base_url)}"
+        )
         if self.proxy:
-            logger.info(f"Using proxy: {self.proxy}")
+            logger.info(f"Using proxy: {self._without_credentials(self.proxy)}")
         if self.ca_bundle:
             logger.info(f"Using custom CA bundle: {self.ca_bundle}")
+
+    def _without_credentials(self, text: str) -> str:
+        return without_credentials(text, self.proxy, self.base_url)
 
     def _encode_api_key(self) -> str:
         """Encode API key for Basic Auth"""
@@ -425,17 +526,13 @@ class OpenProjectClient:
     def _retry_delay(cls, attempt: int, headers: Any | None) -> float:
         """Compute the backoff delay for a retry attempt (0-indexed).
 
-        Honors a ``Retry-After`` header (seconds form) when present — the server's
-        instruction wins over our exponential backoff. Otherwise returns
-        ``_BACKOFF_BASE * 2**attempt``.
+        A valid ``Retry-After`` header (seconds or an HTTP date) wins over the
+        exponential backoff of ``_BACKOFF_BASE * 2**attempt``.
         """
-        if headers is not None:
-            retry_after = headers.get("Retry-After")
-            if retry_after:
-                try:
-                    return float(retry_after)
-                except (TypeError, ValueError):
-                    pass  # Non-numeric (HTTP-date form) — fall back to backoff.
+        retry_after = headers.get("Retry-After") if headers is not None else None
+        seconds = _retry_after_seconds(retry_after) if retry_after else None
+        if seconds is not None:
+            return seconds
         backoff: float = cls._BACKOFF_BASE * (2**attempt)
         return backoff
 
@@ -454,97 +551,210 @@ class OpenProjectClient:
             Dict: Response data from the API
 
         Raises:
+            UnconfirmedWriteError: If a write was sent and its result is not known
+            Exception: If the request fails
+        """
+        if data:
+            logger.debug(f"Request fields: {sorted(data)}")
+        return await self._send(
+            method,
+            endpoint,
+            aiohttp.ClientTimeout(total=30),
+            lambda: {"headers": self.headers, "json": data},
+        )
+
+    async def _send(
+        self,
+        method: str,
+        endpoint: str,
+        timeout: aiohttp.ClientTimeout,
+        build_content: Callable[[], dict[str, Any]],
+    ) -> dict:
+        """Send a request, and send it again only if that cannot repeat a write.
+
+        A GET, or a POST to a form (which only validates), is repeated after a
+        network error, a timeout, a 429 or a 5xx. Any other request is repeated
+        only after a 429 or if it was never sent. No 5xx proves that a write did
+        not happen: Puma, for example, answers 503 when a shutdown interrupts a
+        running request.
+
+        aiohttp follows the redirects of a GET only, because it changes a redirected
+        POST into a GET, whose answer looks like the success of the write. This
+        method follows a 307 or 308 on the same origin: OpenProject answers so for
+        an endpoint that moved, before it does anything.
+
+        Args:
+            method: HTTP method
+            endpoint: API endpoint path
+            timeout: Limits for one attempt
+            build_content: Returns the headers and body arguments for one attempt
+
+        Raises:
+            UnconfirmedWriteError: If a write was sent and its result is not known
             Exception: If the request fails
         """
         url = f"{self.base_url}/api/v3{endpoint}"
-
-        logger.debug(f"API Request: {method} {url}")
-        if data:
-            logger.debug(f"Request body: {json.dumps(data, indent=2)}")
-
-        connector = aiohttp.TCPConnector(ssl=self.ssl_context)
-        timeout = aiohttp.ClientTimeout(total=30)
+        is_write = method != "GET" and not endpoint.endswith("/form")
+        safe_url = self._without_credentials(url)
+        logger.debug(f"API Request: {method} {safe_url}")
 
         async with aiohttp.ClientSession(
-            connector=connector, timeout=timeout
+            connector=aiohttp.TCPConnector(ssl=self.ssl_context),
+            timeout=timeout,
+            trace_configs=[_delivery_trace()],
         ) as session:
-            # Bounded retry on transient failures: 429 (rate limit, honoring
-            # Retry-After) and 5xx (server). 4xx other than 429 are caller
-            # errors and are NOT retried. Exponential backoff between attempts.
-            last_error: str | None = None
-            for attempt in range(self._MAX_RETRIES):
+            attempt = 0
+            while True:
+                delivery = _Delivery()
+                headers = None
+                body = None
+                request_params: dict[str, Any] = {
+                    "method": method,
+                    "url": url,
+                    "allow_redirects": method == "GET",
+                    "trace_request_ctx": delivery,
+                    **build_content(),
+                }
+                if self.proxy:
+                    request_params["proxy"] = self.proxy
                 try:
-                    request_params: dict[str, Any] = {
-                        "method": method,
-                        "url": url,
-                        "headers": self.headers,
-                        "json": data,
-                    }
-                    if self.proxy:
-                        request_params["proxy"] = self.proxy
-
                     async with session.request(**request_params) as response:
-                        response_text = await response.text()
-                        logger.debug(f"Response status: {response.status}")
-
-                        # Retry on rate-limit / server errors.
-                        if response.status == 429 or response.status >= 500:
-                            last_error = self._format_error_message(
-                                response.status, response_text
-                            )
-                            if attempt < self._MAX_RETRIES - 1:
-                                delay = self._retry_delay(attempt, response.headers)
-                                logger.warning(
-                                    f"{response.status} on {method} {url}; "
-                                    f"retry {attempt + 1}/{self._MAX_RETRIES - 1} in {delay:.1f}s"
-                                )
-                                await asyncio.sleep(delay)
+                        delivery.status = response.status
+                        headers = response.headers
+                        if method != "GET" and 300 <= response.status < 400:
+                            target = _redirect_target(url, headers.get("Location", ""))
+                            if (
+                                response.status in (307, 308)
+                                and _origin(target) == _origin(url)
+                                and not delivery.is_resent
+                                and attempt < self._MAX_RETRIES - 1
+                            ):
+                                attempt += 1
+                                url = target
+                                safe_url = self._without_credentials(url)
                                 continue
-                            raise Exception(last_error)
-
-                        try:
-                            response_json: dict[str, Any] = (
-                                json.loads(response_text) if response_text else {}
+                            raise self._redirected(
+                                method, target, response.status, delivery, is_write
                             )
-                        except json.JSONDecodeError:
-                            logger.error(
-                                f"Invalid JSON response: {response_text[:200]}..."
-                            )
-                            response_json = {}
-
-                        # Non-retryable client errors (4xx other than 429).
-                        if response.status >= 400:
-                            raise Exception(
-                                self._format_error_message(
-                                    response.status, response_text
-                                )
-                            )
-
-                        return response_json
-
+                        body = (await response.read()).decode(errors="replace")
+                        logger.debug(f"Response status: {response.status}")
                 except (TimeoutError, aiohttp.ClientError) as e:
-                    # Network-level error: retry the transient ones too. aiohttp's
-                    # ClientTimeout surfaces as TimeoutError (NOT a ClientError
-                    # subclass), so it must be caught explicitly — a request
-                    # timeout is exactly the transient failure retry is meant to
-                    # cover.
-                    err_label = (
+                    label = (
                         "Timeout" if isinstance(e, TimeoutError) else "Network error"
                     )
-                    last_error = f"{err_label} accessing {url}: {e!s}"
-                    if attempt < self._MAX_RETRIES - 1:
-                        delay = self._retry_delay(attempt, None)
-                        logger.warning(
-                            f"{err_label} on {method} {url}; "
-                            f"retry {attempt + 1}/{self._MAX_RETRIES - 1} in {delay:.1f}s: {e}"
-                        )
-                        await asyncio.sleep(delay)
-                        continue
-                    logger.error(f"{err_label}: {e!s}")
-                    raise Exception(last_error) from None
+                    failure = f"{label} accessing {safe_url}: {self._without_credentials(str(e))}"
+                else:
+                    if response.status < 400:
+                        return self._parse_body(method, response.status, body, is_write)
+                    failure = f"API Error {response.status}: {body}"
 
-            # Loop exhausted without returning (all attempts were retryable failures).
-            raise Exception(last_error or f"Request to {url} failed after retries")
+                status = delivery.status
+                is_refused = (
+                    status is not None
+                    and 400 <= status < 500
+                    and not (is_write and delivery.is_resent)
+                )
+                if is_write and delivery.reached_server and not is_refused:
+                    raise self._unconfirmed(method, status, failure)
+                if body is not None and status is not None:
+                    failure = self._format_error_message(status, body)
+                    actual = _origin(delivery.redirected_to)
+                    if actual and actual != _origin(url):
+                        failure += (
+                            f"\n\nOPENPROJECT_URL redirects to {actual}, and the API "
+                            f"key is not sent to another address. Correct "
+                            f"OPENPROJECT_URL."
+                        )
+                if is_refused and status != 429 and (is_write or body is not None):
+                    raise Exception(failure)
+                if is_write and not delivery.reached_server:
+                    failure += "\n\nThe request was not sent. Nothing was written."
+
+                delay = self._retry_delay(attempt, headers)
+                if delay > self._MAX_RETRY_AFTER:
+                    raise Exception(
+                        f"{failure}\n\nThe server asks to wait {delay:.0f} s before "
+                        f"the next request."
+                    )
+                attempt += 1
+                if attempt == self._MAX_RETRIES:
+                    logger.error(f"{method} {safe_url} failed: {failure}")
+                    raise Exception(failure)
+                logger.warning(
+                    f"{method} {safe_url}: {failure}; "
+                    f"retry {attempt}/{self._MAX_RETRIES - 1} in {delay:.1f}s"
+                )
+                await asyncio.sleep(delay)
+
+    def _redirected(
+        self,
+        method: str,
+        target: str,
+        status: int,
+        delivery: _Delivery,
+        is_write: bool,
+    ) -> Exception:
+        """Build the error for a redirect that a request other than GET cannot follow.
+
+        A 302 or 303 can follow a completed write; the other redirects ask for the
+        same request at another address.
+        """
+        failure = (
+            f"HTTP {status} redirect to {_origin(target) or 'an unknown address'}."
+        )
+        hint = (
+            "Correct OPENPROJECT_URL: it must be the address that OpenProject answers "
+            "on without a redirect."
+        )
+        if is_write and (delivery.is_resent or status in (302, 303)):
+            return self._unconfirmed(method, None, f"{failure} {hint}")
+        return Exception(f"{failure} Nothing was written. {hint}")
+
+    def _parse_body(
+        self, method: str, status: int, body: str, is_write: bool
+    ) -> dict[str, Any]:
+        """Parse the body of a success response; only a 204 or DELETE may have none.
+
+        OpenProject answers a DELETE that it finishes in the background with a
+        202 and the body ``null``.
+        """
+        if method == "DELETE" and body.strip() in ("", "null"):
+            return {}
+        if status == 204 and not body:
+            return {}
+        try:
+            parsed = json.loads(body)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict) and parsed:
+            return parsed
+        failure = (
+            f"The answer (HTTP {status}) is not a JSON object with content, so it is possibly not "
+            f"from OpenProject: {body[:200] or 'empty body'}"
+        )
+        if is_write:
+            raise self._unconfirmed(method, None, failure)
+        raise Exception(failure)
+
+    @staticmethod
+    def _unconfirmed(
+        method: str, status: int | None, failure: str
+    ) -> UnconfirmedWriteError:
+        """Build the error for a write that was sent and has no usable answer."""
+        if status is not None and status < 400:
+            result = (
+                f"The server accepted the {method} (HTTP {status}), but its answer "
+                f"was lost."
+            )
+        else:
+            result = (
+                f"The result is unknown: the {method} was sent, and OpenProject "
+                f"possibly completed it."
+            )
+        return UnconfirmedWriteError(
+            f"{result} Check the current state in OpenProject before you repeat the "
+            f"call.\n\nCause: {failure}"
+        )
 
     def _format_error_message(self, status: int, response_text: str) -> str:
         """Format error message based on HTTP status code"""
@@ -555,6 +765,7 @@ class OpenProjectClient:
             403: "Access denied. The user lacks required permissions.",
             404: "Resource not found. Please verify the URL and resource exists.",
             407: "Proxy authentication required.",
+            429: "Too many requests. The server did not process this request.",
             500: "Internal server error. Please try again later.",
             502: "Bad gateway. The server or proxy is not responding correctly.",
             503: "Service unavailable. The server might be under maintenance.",
@@ -1967,83 +2178,28 @@ class OpenProjectClient:
         OpenProject v3 attachment upload requires a two-part multipart body:
           - 'metadata': JSON part with {"fileName": "...", "contentType": "..."}
           - 'file': binary part with the actual file bytes
-
-        Replicates the retry/backoff logic from _request.
         """
-        import aiohttp as _aiohttp
 
-        url = f"{self.base_url}/api/v3{endpoint}"
-        connector = _aiohttp.TCPConnector(ssl=self.ssl_context)
-        timeout = _aiohttp.ClientTimeout(total=60)
+        def build_content() -> dict[str, Any]:
+            form = aiohttp.FormData()
+            form.add_field(
+                "metadata",
+                json.dumps({"fileName": filename, "contentType": content_type}),
+                content_type="application/json",
+            )
+            form.add_field(
+                "file", file_bytes, filename=filename, content_type=content_type
+            )
+            headers = {
+                name: value
+                for name, value in self.headers.items()
+                if name.lower() != "content-type"
+            }
+            return {"headers": headers, "data": form}
 
-        last_error: str | None = None
-        async with _aiohttp.ClientSession(
-            connector=connector, timeout=timeout
-        ) as session:
-            for attempt in range(self._MAX_RETRIES):
-                try:
-                    form = _aiohttp.FormData()
-                    form.add_field(
-                        "metadata",
-                        json.dumps({"fileName": filename, "contentType": content_type}),
-                        content_type="application/json",
-                    )
-                    form.add_field(
-                        "file",
-                        file_bytes,
-                        filename=filename,
-                        content_type=content_type,
-                    )
-                    # Strip Content-Type from headers so aiohttp sets multipart boundary
-                    upload_headers = {
-                        k: v
-                        for k, v in self.headers.items()
-                        if k.lower() != "content-type"
-                    }
-                    request_params: dict = {
-                        "method": "POST",
-                        "url": url,
-                        "headers": upload_headers,
-                        "data": form,
-                    }
-                    if self.proxy:
-                        request_params["proxy"] = self.proxy
-
-                    async with session.request(**request_params) as response:
-                        response_text = await response.text()
-                        if response.status == 429 or response.status >= 500:
-                            last_error = self._format_error_message(
-                                response.status, response_text
-                            )
-                            if attempt < self._MAX_RETRIES - 1:
-                                delay = self._retry_delay(attempt, response.headers)
-                                await asyncio.sleep(delay)
-                                continue
-                            raise Exception(last_error)
-                        try:
-                            response_json: dict[str, Any] = (
-                                json.loads(response_text) if response_text else {}
-                            )
-                        except json.JSONDecodeError:
-                            response_json = {}
-                        if response.status >= 400:
-                            raise Exception(
-                                self._format_error_message(
-                                    response.status, response_text
-                                )
-                            )
-                        return response_json
-                except (TimeoutError, _aiohttp.ClientError) as e:
-                    err_label = (
-                        "Timeout" if isinstance(e, TimeoutError) else "Network error"
-                    )
-                    last_error = f"{err_label} during upload to {url}: {e!s}"
-                    if attempt < self._MAX_RETRIES - 1:
-                        delay = self._retry_delay(attempt, None)
-                        await asyncio.sleep(delay)
-                        continue
-                    raise Exception(last_error) from None
-        raise Exception(last_error or f"Upload to {url} failed after retries")
+        return await self._send(
+            "POST", endpoint, aiohttp.ClientTimeout(total=60), build_content
+        )
 
     _ATTACHMENT_CONTAINERS: ClassVar[frozenset[str]] = frozenset(
         {"work_packages", "wiki_pages", "projects"}
@@ -2358,7 +2514,7 @@ class OpenProjectClient:
 
     async def get_my_preferences(self) -> dict:
         """Get the authenticated user's notification and UI preferences."""
-        return await self._request("GET", "/my_preferences")
+        return await self._request("GET", "/users/me/preferences")
 
     async def update_my_preferences(self, data: dict) -> dict:
         """Update the authenticated user's preferences."""
@@ -2375,7 +2531,7 @@ class OpenProjectClient:
             payload["dailyReminders"] = data["daily_reminders"]
         if "immediate_reminders" in data:
             payload["immediateReminders"] = data["immediate_reminders"]
-        result = await self._request("PATCH", "/my_preferences", payload)
+        result = await self._request("PATCH", "/users/me/preferences", payload)
         _verify_stored(result, payload, "The preferences record", "updated")
         return result
 

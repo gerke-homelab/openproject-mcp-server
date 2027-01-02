@@ -9,6 +9,7 @@ from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
 from src.utils.formatting import (
     format_error,
+    format_failure,
     format_news_detail,
     format_news_list,
     format_success,
@@ -160,7 +161,7 @@ async def create_news(input: CreateNewsInput) -> str:
         return result
 
     except Exception as e:
-        return format_error(f"Failed to create news: {e!s}")
+        return format_failure("create news", e)
 
 
 @tracked_tool(tags={"read", "news", "news-read", "get_news"})
@@ -244,7 +245,7 @@ async def update_news(input: UpdateNewsInput) -> str:
         return result
 
     except Exception as e:
-        return format_error(f"Failed to update news: {e!s}")
+        return format_failure("update news", e)
 
 
 @tracked_tool(tags={"write", "news", "news-write", "delete_news"})
@@ -277,4 +278,4 @@ async def delete_news(news_id: int) -> str:
         return format_success(f"News entry #{news_id} has been permanently deleted.")
 
     except Exception as e:
-        return format_error(f"Failed to delete news: {e!s}")
+        return format_failure("delete news", e)

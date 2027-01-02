@@ -461,4 +461,4 @@ async def delete_project(project_id: int) -> str:
             return format_error(f"Failed to delete project #{project_id}")
 
     except Exception as e:
-        return format_error(f"Failed to delete project: {e!s}")
+        return format_failure("delete project", e)

@@ -10,7 +10,12 @@ from pydantic import Field
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
-from src.utils.formatting import format_error, format_incomplete, format_success
+from src.utils.formatting import (
+    format_error,
+    format_failure,
+    format_incomplete,
+    format_success,
+)
 
 
 class CreateFileLinksInput(ToolInput):
@@ -213,12 +218,12 @@ async def create_file_links(input: CreateFileLinksInput) -> str:
         )
 
     except Exception as e:
-        if "404" in str(e):
+        if str(e).startswith("API Error 404"):
             return format_error(
                 "Storage or work package not found. Verify the storage is linked "
                 "to the project (see list_project_storages)."
             )
-        return format_error(f"Failed to create file links: {e!s}")
+        return format_failure("create file links", e)
 
 
 @tracked_tool(tags={"write", "file-links", "file-links-write", "delete_file_link"})
@@ -240,4 +245,4 @@ async def delete_file_link(file_link_id: int) -> str:
         return format_success(f"File link #{file_link_id} deleted.")
 
     except Exception as e:
-        return format_error(f"Failed to delete file link #{file_link_id}: {e!s}")
+        return format_failure(f"delete file link #{file_link_id}", e)

@@ -280,7 +280,7 @@ async def delete_query(query_id: int) -> str:
         await client.delete_query(query_id)
         return f"✅ Query #{query_id} deleted."
     except Exception as e:
-        return format_error(f"Failed to delete query: {e!s}")
+        return format_failure("delete query", e)
 
 
 @tracked_tool(tags={"write", "queries", "queries-write", "star_query"})
@@ -298,7 +298,7 @@ async def star_query(query_id: int) -> str:
         await client.star_query(query_id)
         return f"✅ Query #{query_id} starred."
     except Exception as e:
-        return format_error(f"Failed to star query: {e!s}")
+        return format_failure("star query", e)
 
 
 @tracked_tool(tags={"write", "queries", "queries-write", "unstar_query"})
@@ -316,4 +316,4 @@ async def unstar_query(query_id: int) -> str:
         await client.unstar_query(query_id)
         return f"✅ Query #{query_id} unstarred."
     except Exception as e:
-        return format_error(f"Failed to unstar query: {e!s}")
+        return format_failure("unstar query", e)
