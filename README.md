@@ -39,7 +39,7 @@ A [Model Context Protocol](https://modelcontextprotocol.io/) (MCP) server provid
 | `connection` | 2 | test_connection, check_permissions | `system` |
 | `server_info` | 2 | list_capabilities, describe_tool | `system` |
 
-> **Note on `[admin]` tools:** tools marked `[admin]` require OpenProject administrator role. Non-admin deployments can hide them with `OPENPROJECT_MCP_EXCLUDE_TAGS=admin`.
+> **Note on `[admin]` tools:** tools marked `[admin]` require OpenProject administrator role. They are all write tools, so they are off by default. A deployment that enables writes without an administrator token can hide them with `OPENPROJECT_MCP_EXCLUDE_TAGS=admin`.
 
 ---
 
@@ -86,15 +86,14 @@ Add to your project `.mcp.json` or global `~/.claude/settings.json`:
       "args": ["run", "--project", "/path/to/openproject-mcp-server", "openproject-mcp"],
       "env": {
         "OPENPROJECT_URL": "https://your-instance.openproject.com",
-        "OPENPROJECT_API_KEY": "your-api-token",
-        "OPENPROJECT_MCP_EXCLUDE_TAGS": "write"
+        "OPENPROJECT_API_KEY": "your-api-token"
       }
     }
   }
 }
 ```
 
-**Tip:** Start with `OPENPROJECT_MCP_EXCLUDE_TAGS=write` (read-only) for daily use. Expand to specific resources (e.g., `work-packages,projects`) or remove the filter for full access.
+The server is read-only until you add `"OPENPROJECT_MCP_ENABLE_WRITE": "true"` to `env`. See [Write access](#write-access).
 
 ### Remote access with OAuth
 
@@ -113,6 +112,7 @@ call reaches OpenProject as that person, without an API key. See
 | `OPENPROJECT_API_KEY` | ✅ (stdio) | API token from Account settings → Access tokens. HTTP mode refuses it |
 | `OPENPROJECT_PROXY` | — | HTTP proxy URL (e.g. `http://proxy.company.com:8080`) |
 | `OPENPROJECT_CA_BUNDLE` | — | PEM bundle trusted in addition to the OS trust store. Set it only where the OS store lacks the CA (Linux containers, CI) |
+| `OPENPROJECT_MCP_ENABLE_WRITE` | — | `true` offers the write tools. Default: `false`, a read-only server. See [Write access](#write-access) |
 | `OPENPROJECT_MCP_INCLUDE_TAGS` | — | Comma-separated tags — only expose matching tools |
 | `OPENPROJECT_MCP_EXCLUDE_TAGS` | — | Comma-separated tags — hide matching tools |
 | `OPENPROJECT_MCP_TOOL_TIMEOUT` | — | Time limit in seconds for one tool call, over all its requests and retries (default `50`, at least `10`). See [Time limit](#time-limit) |
@@ -124,6 +124,19 @@ TLS certificates are verified against the operating system's trust store (macOS
 keychain, Windows certificate store, or the system CA bundle on Linux), through
 [`truststore`](https://pypi.org/project/truststore/). A private CA that the OS
 already trusts needs no configuration, whichever Python build runs the server.
+
+### Write access
+
+> **Migration (breaking):** before version 5.0.0, write tools were active by default.
+> If you use them, set `OPENPROJECT_MCP_ENABLE_WRITE=true`.
+
+The server offers only tools that read, until `OPENPROJECT_MCP_ENABLE_WRITE=true` turns
+on the tools that create, change or delete data. The tag filters cannot turn them on:
+with `OPENPROJECT_MCP_INCLUDE_TAGS=versions-write` alone, the server offers no tool.
+They narrow the choice after the switch is on. `list_capabilities` shows if the server is
+read-only.
+
+The switch limits what an MCP client can do. It does not limit the API token.
 
 ### Time limit
 
@@ -147,8 +160,8 @@ clients give up after 60 s, so raise the tool timeout of your client too.
 > **Migration (breaking):** the `core` / `situational` profile tags and their
 > `*-read` / `*-write` derivatives have been removed in favor of per-endpoint
 > resource tags. If you previously used `OPENPROJECT_MCP_INCLUDE_TAGS=core-read`,
-> switch to an explicit recipe such as `OPENPROJECT_MCP_EXCLUDE_TAGS=write`
-> (read-only) or list the resources you need (e.g., `work-packages,projects`).
+> list the resources you need (e.g., `work-packages,projects`). The server is
+> read-only by default, see [Write access](#write-access).
 
 Every tool carries up to 5 tags. Setting `OPENPROJECT_MCP_INCLUDE_TAGS` / `OPENPROJECT_MCP_EXCLUDE_TAGS` controls which tools are registered with the MCP client, improving Claude's tool selection accuracy by reducing noise.
 
@@ -173,29 +186,32 @@ recipe below, and add the resource tags you need.
 ### Filtering examples
 
 ```bash
-# Read-only server (all resources, reads only)
-OPENPROJECT_MCP_EXCLUDE_TAGS=write
+# All resources, reads only: default when no env var is set
 
-# Only work-package tools
-OPENPROJECT_MCP_INCLUDE_TAGS=work-packages
+# Full access
+OPENPROJECT_MCP_ENABLE_WRITE=true
 
 # Work packages + projects, reads only
 OPENPROJECT_MCP_INCLUDE_TAGS=work-packages,projects
-OPENPROJECT_MCP_EXCLUDE_TAGS=write
+
+# Work packages + projects, reads and writes
+OPENPROJECT_MCP_ENABLE_WRITE=true
+OPENPROJECT_MCP_INCLUDE_TAGS=work-packages,projects
 
 # Everything except admin operations
+OPENPROJECT_MCP_ENABLE_WRITE=true
 OPENPROJECT_MCP_EXCLUDE_TAGS=admin
 
 # Mixed: read versions but write time entries (composites)
+OPENPROJECT_MCP_ENABLE_WRITE=true
 OPENPROJECT_MCP_INCLUDE_TAGS=versions-read,time-entries-write
 
 # Everyday work-package tracking, for clients that load every tool at the start
+OPENPROJECT_MCP_ENABLE_WRITE=true
 OPENPROJECT_MCP_INCLUDE_TAGS=work-packages,activities,relations,hierarchy,types,statuses,priorities,projects,versions,users,system
 
 # Hide storage tools (no file server configured)
 OPENPROJECT_MCP_EXCLUDE_TAGS=storages,file-links
-
-# Full access — default when no env var is set
 ```
 
 Three parameters do the write of another tool: `parent_id` and `relations` of `create_work_package`, and `comment` of `update_work_package`. Each one is available only if its own tool is active: `set_work_package_parent` (`hierarchy`), `create_work_package_relation` (`relations`) or `add_work_package_comment` (`activities`). Otherwise it is not in the definition, and the server refuses it. With `OPENPROJECT_MCP_INCLUDE_TAGS`, add these tags to get the parameters.
@@ -203,7 +219,7 @@ Three parameters do the write of another tool: `parent_id` and `relations` of `c
 ### Discovery tools
 
 Two `system` tools help you inspect what's available:
-- **`list_capabilities`** — returns a filter-aware summary of active tools (grouped by category, one-line descriptions) and inactive tools (when tag filters are applied). Includes the tag reference and configuration examples.
+- **`list_capabilities`** — returns a filter-aware summary of active tools (grouped by category, one-line descriptions) and inactive tools (read-only server, or tag filters). Includes the tag reference and configuration examples.
 - **`describe_tool(tool_names: list[str])`** — returns full documentation for one or more tools by name, including inactive/filtered-out tools. The only way to inspect a tool that's been disabled.
 
 ---

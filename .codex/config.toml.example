@@ -10,3 +10,4 @@ args = [
 [mcp_servers.openproject.env]
 OPENPROJECT_URL = "https://your-openproject-instance.example.com"
 OPENPROJECT_API_KEY = "<your-openproject-api-key>"
+OPENPROJECT_MCP_ENABLE_WRITE = "true"

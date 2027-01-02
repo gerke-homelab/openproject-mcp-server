@@ -223,7 +223,7 @@ async def test_a_login_makes_tools_act_as_the_user(server):
     assert "localhost" in login.browser.consent_page
 
 
-async def test_admin_tools_are_off_and_write_tools_are_on(server):
+async def test_admin_tools_stay_off_if_writes_are_enabled(server):
     async with server.client(Login(server, "alice")) as client:
         tools = {tool.name for tool in await client.list_tools()}
     assert "create_work_package" in tools
@@ -233,6 +233,20 @@ async def test_admin_tools_are_off_and_write_tools_are_on(server):
         "create_project",
         "delete_project",
     }
+
+
+async def test_http_server_is_read_only_by_default(tmp_path):
+    read_only = RemoteServer(tmp_path)
+    del read_only.environment["OPENPROJECT_MCP_ENABLE_WRITE"]
+    try:
+        read_only.start()
+        read_only.wait_until_ready()
+        async with read_only.client(Login(read_only, "alice")) as client:
+            tools = {tool.name for tool in await client.list_tools()}
+    finally:
+        read_only.stop()
+    assert "get_work_package" in tools
+    assert not tools & {"create_work_package", "add_work_package_comment"}
 
 
 async def who_answers(server):

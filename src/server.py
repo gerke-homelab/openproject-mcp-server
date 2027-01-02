@@ -33,6 +33,8 @@ for _handler in logging.getLogger().handlers:
     _handler.setFormatter(LineFormatter(FORMAT))
 logger = logging.getLogger(__name__)
 
+ENABLE_WRITE = "OPENPROJECT_MCP_ENABLE_WRITE"
+
 # Initialize FastMCP server
 
 
@@ -58,6 +60,16 @@ def _parse_seconds(env_var: str, default: float, minimum: float) -> float:
             f"{env_var} must be a number of seconds, at least {minimum:g}, not {val!r}"
         )
     return seconds
+
+
+def _parse_switch(env_var: str) -> bool:
+    """Parse an on/off setting from an env var. Unset is off."""
+    val = os.getenv(env_var, "").strip().lower()
+    if val in ("true", "1", "yes", "on"):
+        return True
+    if val in ("", "false", "0", "no", "off"):
+        return False
+    raise ValueError(f"{env_var} must be true or false, not {val!r}")
 
 
 class ToolTimeLimit(Middleware):
@@ -103,16 +115,24 @@ _include_tags = _parse_tags("OPENPROJECT_MCP_INCLUDE_TAGS")
 _exclude_tags = _parse_tags("OPENPROJECT_MCP_EXCLUDE_TAGS")
 if _http and _exclude_tags is None:
     _exclude_tags = {"admin"}
+writes_enabled = _parse_switch(ENABLE_WRITE)
 if _include_tags:
     mcp.enable(tags=_include_tags, only=True)
 if _exclude_tags:
     mcp.disable(tags=_exclude_tags)
+if not writes_enabled:
+    mcp.disable(tags={"write"})
+
+
+def passes_tag_filter(tags: Collection[str]) -> bool:
+    """Tell whether the include and exclude lists keep a tool with these tags."""
+    is_included = not _include_tags or not _include_tags.isdisjoint(tags)
+    return is_included and (_exclude_tags or set()).isdisjoint(tags)
 
 
 def allows_tool(tags: Collection[str]) -> bool:
-    """Tell whether the tag filter keeps a tool that has these tags active."""
-    is_included = not _include_tags or not _include_tags.isdisjoint(tags)
-    return is_included and (_exclude_tags or set()).isdisjoint(tags)
+    """Tell whether a tool with these tags is active."""
+    return passes_tag_filter(tags) and (writes_enabled or "write" not in tags)
 
 
 _client: OpenProjectClient | None = None
@@ -205,6 +225,8 @@ try:
         _read,
         _write,
     )
+    if not writes_enabled:
+        logger.info("Read-only. To offer write tools, set %s=true", ENABLE_WRITE)
 except RuntimeError as e:
     logger.warning("⚠️ Could not count loaded tools: %s", e)
     logger.info("✅ Tools loaded (count unavailable)")

@@ -44,6 +44,7 @@ def _load_env_file() -> None:
 
 
 _load_env_file()
+os.environ["OPENPROJECT_MCP_ENABLE_WRITE"] = "true"
 
 
 def pytest_configure(config: pytest.Config) -> None:

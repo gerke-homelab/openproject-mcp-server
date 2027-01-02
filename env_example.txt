@@ -11,6 +11,10 @@ OPENPROJECT_API_KEY=your-api-token-here
 
 # ── Tool filtering ────────────────────────────────────────────────────────────
 
+# Offer the tools that create, change or delete data: true | false (default).
+# No tag below turns them on.
+# OPENPROJECT_MCP_ENABLE_WRITE=true
+
 # Expose only tools matching these tags (comma-separated, OR/union).
 # Tools are tagged by endpoint resource (work-packages, projects, versions,
 # time-entries, …) plus a <resource>-read / <resource>-write composite.
@@ -19,10 +23,9 @@ OPENPROJECT_API_KEY=your-api-token-here
 
 # Hide tools matching these tags (comma-separated). Applied after include.
 # Useful examples:
-#   write              — read-only server (hide every mutating tool)
 #   admin              — hide admin-only tools when using a non-admin token
 #   storages,file-links — hide file tools on instances without OneDrive/Nextcloud
-# OPENPROJECT_MCP_EXCLUDE_TAGS=write
+# OPENPROJECT_MCP_EXCLUDE_TAGS=admin
 
 # ── Optional ──────────────────────────────────────────────────────────────────
 

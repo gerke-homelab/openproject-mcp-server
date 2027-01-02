@@ -6,7 +6,7 @@ and active/inactive status for named tools — the only way to inspect an
 inactive tool, whose schema the client never received.
 """
 
-from src.server import mcp
+from src.server import ENABLE_WRITE, mcp, passes_tag_filter, writes_enabled
 from src.tool_registry import all_tools, tracked_tool
 from src.utils.formatting import format_error
 
@@ -83,6 +83,9 @@ the full documentation of any tool, including inactive ones.
 _CONFIG_EXAMPLES = """\
 ## Filtering configuration
 
+Write tools are active only with `OPENPROJECT_MCP_ENABLE_WRITE=true`. No tag setting
+turns them on.
+
 Control which tools are active with environment variables (comma-separated tags).
 Include is a UNION (any matching tag), then exclude is subtracted.
 
@@ -92,20 +95,19 @@ Include is a UNION (any matching tag), then exclude is subtracted.
 Examples:
 
 ```
-# Read-only server (all resources, reads only)
-OPENPROJECT_MCP_EXCLUDE_TAGS=write
-
-# Only work-package tools
-OPENPROJECT_MCP_INCLUDE_TAGS=work-packages
-
 # Work packages + projects, reads only
 OPENPROJECT_MCP_INCLUDE_TAGS=work-packages,projects
-OPENPROJECT_MCP_EXCLUDE_TAGS=write
+
+# Work packages + projects, reads and writes
+OPENPROJECT_MCP_ENABLE_WRITE=true
+OPENPROJECT_MCP_INCLUDE_TAGS=work-packages,projects
 
 # Everything except admin operations
+OPENPROJECT_MCP_ENABLE_WRITE=true
 OPENPROJECT_MCP_EXCLUDE_TAGS=admin
 
 # Mixed: read versions but write time entries (composites)
+OPENPROJECT_MCP_ENABLE_WRITE=true
 OPENPROJECT_MCP_INCLUDE_TAGS=versions-read,time-entries-write
 ```
 """
@@ -118,6 +120,9 @@ def _category_of(tags: frozenset[str]) -> str:
     return "other"
 
 
+_WRITES_OFF = f"write access is off, set {ENABLE_WRITE}=true to turn it on"
+
+
 def _first_line(doc: str) -> str:
     return doc.split("\n", 1)[0].strip() if doc else ""
 
@@ -128,9 +133,9 @@ async def list_capabilities() -> str:
 
     Returns a markdown overview of the currently active tools (grouped by
     category, one line each), the tools that are installed but inactive due
-    to tag filtering, a reference for what the tags mean, and examples for
-    the OPENPROJECT_MCP_INCLUDE_TAGS / OPENPROJECT_MCP_EXCLUDE_TAGS
-    environment variables. Call describe_tool for full details on any tool.
+    to the write switch or tag filtering, a reference for what the tags mean, and examples for
+    the OPENPROJECT_MCP_ENABLE_WRITE, OPENPROJECT_MCP_INCLUDE_TAGS and
+    OPENPROJECT_MCP_EXCLUDE_TAGS environment variables. Call describe_tool for full details on any tool.
     """
     try:
         registry = all_tools()
@@ -146,6 +151,7 @@ async def list_capabilities() -> str:
         lines = [
             f"# OpenProject MCP server — {len(active_names)} active tool(s)",
             "",
+            *([] if writes_enabled else [f"**Read-only:** {_WRITES_OFF}.", ""]),
             "## Active tools",
             "",
         ]
@@ -167,7 +173,7 @@ async def list_capabilities() -> str:
             lines.append("_All installed tools are active._")
         else:
             lines.append(
-                "Installed but disabled by the current tag filter "
+                "Installed but disabled by the write switch or the tag filter "
                 "(use describe_tool for details):"
             )
             lines.append("")
@@ -210,7 +216,14 @@ async def describe_tool(tool_names: list[str]) -> str:
             if info is None:
                 sections.append(f"## {name}\n\n_Tool not found._")
                 continue
-            status = "active" if name in active_names else "inactive (filtered out)"
+            reasons = []
+            if "write" in info.tags and not writes_enabled:
+                reasons.append(_WRITES_OFF)
+            if not passes_tag_filter(info.tags):
+                reasons.append("filtered out")
+            status = "active" if name in active_names else "inactive"
+            if reasons:
+                status += f" ({'; '.join(reasons)})"
             tag_list = ", ".join(f"`{t}`" for t in sorted(info.tags))
             doc = info.doc or "_No documentation._"
             sections.append(

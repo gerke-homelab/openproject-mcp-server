@@ -126,6 +126,7 @@ async def test_describe_tool_inactive_status(monkeypatch):
     ]
     mock_list_tools = AsyncMock(return_value=fake_active)
     monkeypatch.setattr(mcp, "list_tools", mock_list_tools)
+    monkeypatch.setattr("src.tools.server_info.passes_tag_filter", lambda tags: False)
 
     out = await describe_tool([excluded])
 

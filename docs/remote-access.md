@@ -97,6 +97,9 @@ OPENPROJECT_MCP_OPENPROJECT_CLIENT_ID=client-id-that-openproject-uses
 OPENPROJECT_MCP_JWT_SIGNING_KEY=output-of-openssl-rand-hex-32
 ```
 
+Add `OPENPROJECT_MCP_ENABLE_WRITE=true` if people must also create and change data.
+Without it, the server offers only tools that read.
+
 The container runs as UID and GID 10001. A bind mount for `/data` must be writable by
 that user.
 
@@ -179,6 +182,7 @@ in step 4.
 | `OPENPROJECT_MCP_HTTP_PORT` | | | Default: `8000` |
 | `OPENPROJECT_MCP_ALLOWED_HOSTS` | | | More `Host` values to accept, for example for a health check by another name |
 | `OPENPROJECT_MCP_ALLOWED_REDIRECT_URIS` | | | Replaces the default list: the Claude callback, loopback, and the redirect pages of `vscode.dev` and `insiders.vscode.dev` |
+| `OPENPROJECT_MCP_ENABLE_WRITE` | | | `true` offers the write tools to everybody who logs in. Default: `false`, a read-only server |
 | `OPENPROJECT_MCP_EXCLUDE_TAGS` | | | HTTP default: `admin`. A value replaces the default, so include `admin` in it |
 
 `OPENPROJECT_API_KEY` must not be set. The server names every missing or contradictory
@@ -242,7 +246,8 @@ What remains:
 
 - A person who controls this server while it runs can act as every user who is logged
   in. Protect it like OpenProject.
-- A user's MCP client can do all that the user can do through the active tools.
+- A user's MCP client can do all that the user can do through the active tools. With
+  `OPENPROJECT_MCP_ENABLE_WRITE=true`, these include writes.
   Membership and delete tools do not carry the `admin` tag. To hide them, name them in
   `OPENPROJECT_MCP_EXCLUDE_TAGS`, for example `admin,memberships-write,delete_work_package`.
 - A token that was already issued works until it expires, also after the user's access
