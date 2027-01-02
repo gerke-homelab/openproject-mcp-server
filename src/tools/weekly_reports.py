@@ -17,7 +17,7 @@ from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
 from src.utils import dates
 from src.utils.dates import IsoDate
-from src.utils.formatting import format_error
+from src.utils.formatting import format_error, with_advice
 from src.utils.hal import link_target
 from src.utils.report_formatter import (
     RAW_ITEMS_LIMIT,
@@ -119,12 +119,11 @@ def _part(result: dict) -> _Part:
 
 
 def _error_summary(error: Exception) -> str:
-    """Return the first line of an error without URL queries, or else its type."""
+    """Return the first line of an error without URL queries, and its advice."""
     first_line = str(error).strip().split("\n")[0]
     without_queries = re.sub(r"\?[^\s:]+", "", first_line)
-    return textwrap.shorten(without_queries, 200, placeholder=" ...") or (
-        type(error).__name__
-    )
+    summary = textwrap.shorten(without_queries, 200, placeholder=" ...")
+    return with_advice(summary or type(error).__name__, error)
 
 
 async def _optional(request: Awaitable[dict]) -> _Part:

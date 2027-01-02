@@ -33,6 +33,11 @@ OPENPROJECT_API_KEY=your-api-token-here
 # Set it only where the OS store lacks the CA (Linux containers, CI).
 # OPENPROJECT_CA_BUNDLE=/path/to/ca-bundle.pem
 
+# Time limit in seconds for one tool call, over all its requests and retries
+# (default: 50, at least 10). Many MCP clients give up after 60 s; if you set a
+# higher value, raise the tool timeout of your client too.
+# OPENPROJECT_MCP_TOOL_TIMEOUT=50
+
 # Log level: DEBUG | INFO | WARNING | ERROR (default: INFO)
 # LOG_LEVEL=INFO
 

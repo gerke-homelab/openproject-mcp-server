@@ -120,6 +120,21 @@ def test_gives_up_after_max_retries(monkeypatch):
     assert len(sleeps) == OpenProjectClient._MAX_RETRIES - 1
 
 
+@pytest.mark.parametrize("value", ["5", "soon"])
+def test_error_after_the_last_attempt_names_a_valid_wait(monkeypatch, value):
+    answers = [
+        _FakeResponse(429, headers={"Retry-After": value})
+        for _ in range(OpenProjectClient._MAX_RETRIES)
+    ]
+    _patch(monkeypatch, _FakeSession(answers), [])
+
+    with pytest.raises(Exception, match="API Error 429") as error:
+        asyncio.run(_client()._request("GET", "/x"))
+
+    assert ("asks to wait 5 s" in str(error.value)) == (value == "5")
+    assert ("asks to wait" in str(error.value)) == (value == "5")
+
+
 def test_retry_delay_prefers_retry_after_header():
     # numeric Retry-After wins
     assert OpenProjectClient._retry_delay(2, {"Retry-After": "11"}) == 11.0

@@ -115,6 +115,7 @@ call reaches OpenProject as that person, without an API key. See
 | `OPENPROJECT_CA_BUNDLE` | — | PEM bundle trusted in addition to the OS trust store. Set it only where the OS store lacks the CA (Linux containers, CI) |
 | `OPENPROJECT_MCP_INCLUDE_TAGS` | — | Comma-separated tags — only expose matching tools |
 | `OPENPROJECT_MCP_EXCLUDE_TAGS` | — | Comma-separated tags — hide matching tools |
+| `OPENPROJECT_MCP_TOOL_TIMEOUT` | — | Time limit in seconds for one tool call, over all its requests and retries (default `50`, at least `10`). See [Time limit](#time-limit) |
 | `LOG_LEVEL` | — | `DEBUG`, `INFO` (default), `WARNING`, `ERROR` |
 
 HTTP mode has more settings: see [Remote access over HTTP](docs/remote-access.md#settings).
@@ -123,6 +124,21 @@ TLS certificates are verified against the operating system's trust store (macOS
 keychain, Windows certificate store, or the system CA bundle on Linux), through
 [`truststore`](https://pypi.org/project/truststore/). A private CA that the OS
 already trusts needs no configuration, whichever Python build runs the server.
+
+### Time limit
+
+`OPENPROJECT_MCP_TOOL_TIMEOUT` is the only time setting. It limits a whole tool
+call, and each request in the call takes its time from it:
+
+- A read that gets no answer in 60% of the limit is sent again in the time that
+  is left.
+- A write is never cut off to send it again, so it can use all the time that is
+  left. It starts only if at least 6 s are left: 1 s for the connection and 5 s
+  for the answer.
+- An upload of a file has at least 60 s, also if the limit is shorter.
+
+Raise the limit if one large upload or one slow request stops at it. Many MCP
+clients give up after 60 s, so raise the tool timeout of your client too.
 
 ---
 

@@ -4,6 +4,7 @@ OpenProject API Client
 A comprehensive async client for OpenProject API v3 with proxy support.
 """
 
+import asyncio
 import base64
 import json
 import logging
@@ -11,8 +12,10 @@ import math
 import os
 import re
 import ssl
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
@@ -22,6 +25,7 @@ from urllib.parse import quote, urljoin, urlsplit
 import aiohttp
 import truststore
 
+from src.time_limit import SETTING, TimeLimit, current_time_limit, describe_seconds
 from src.utils.concurrency import wait_before_repeat
 from src.utils.id_filters import ID_LIST_SHAPE
 from src.utils.list_fields import read_list_page
@@ -58,6 +62,9 @@ def _offset_to_page(offset: int, page_size: int) -> int:
     """
     # Clamp to a valid 1-based page: a negative offset floor-divides below 1.
     return max(1, (offset // page_size) + 1)
+
+
+REQUESTED_WAIT = "The server asks to wait"
 
 
 def _retry_after_seconds(value: str) -> float | None:
@@ -114,8 +121,17 @@ class UnconfirmedWriteError(Exception):
 
 @dataclass
 class _Delivery:
-    """What the HTTP layer saw of one request."""
+    """What the HTTP layer saw of one request, and the time limit of its connection.
 
+    ``connect_timer`` runs only while a connection is made: aiohttp's own limit also
+    counts the wait for a free place in the connection pool.
+    """
+
+    connect_seconds: float
+    connect_timer: asyncio.Timeout = dataclass_field(
+        default_factory=lambda: asyncio.timeout(None)
+    )
+    is_connecting: bool = False
     is_sent: bool = False
     status: int | None = None
     redirected_to: str = ""
@@ -123,6 +139,16 @@ class _Delivery:
     @property
     def reached_server(self) -> bool:
         return self.is_sent or self.status is not None
+
+    def start_connection(self) -> None:
+        self.is_connecting = True
+        now = asyncio.get_running_loop().time()
+        self.connect_timer.reschedule(now + self.connect_seconds)
+
+    def end_connection(self) -> None:
+        if not self.connect_timer.expired():
+            self.is_connecting = False
+            self.connect_timer.reschedule(None)
 
 
 def _redirect_target(url: str, location: str) -> str:
@@ -145,7 +171,13 @@ def _origin(url: str) -> str:
 
 
 def _delivery_trace() -> aiohttp.TraceConfig:
-    """Record the send and the followed redirect in the request's ``_Delivery``."""
+    """Record the steps of a request in its ``_Delivery``."""
+
+    async def start_connection(session: Any, context: Any, params: Any) -> None:
+        context.trace_request_ctx.start_connection()
+
+    async def end_connection(session: Any, context: Any, params: Any) -> None:
+        context.trace_request_ctx.end_connection()
 
     async def note_send(session: Any, context: Any, params: Any) -> None:
         context.trace_request_ctx.is_sent = True
@@ -156,6 +188,8 @@ def _delivery_trace() -> aiohttp.TraceConfig:
         )
 
     trace = aiohttp.TraceConfig()
+    trace.on_connection_create_start.append(start_connection)
+    trace.on_connection_create_end.append(end_connection)
     trace.on_request_headers_sent.append(note_send)
     trace.on_request_redirect.append(note_redirect)
     return trace
@@ -479,7 +513,11 @@ class OpenProjectClient:
     # Base for exponential backoff (seconds): 1, 2, 4, ... per attempt.
     _BACKOFF_BASE: ClassVar[float] = 1.0
     _MAX_RETRY_AFTER: ClassVar[float] = 30.0
-    _TIMEOUT_SECONDS: ClassVar[float] = 30.0
+    _CONNECT_TIMEOUT: ClassVar[float] = 5.0
+    _MIN_CONNECT_TIME: ClassVar[float] = 1.0
+    _READ_SHARE: ClassVar[float] = 0.6
+    MIN_WRITE_TIME: ClassVar[float] = 5.0
+    _UPLOAD_SECONDS: ClassVar[float] = 60.0
     _MAX_CONNECTIONS: ClassVar[int] = 5
     _MAX_IDLE_SECONDS: ClassVar[float] = 2.0
 
@@ -564,6 +602,12 @@ class OpenProjectClient:
             "Authorization": f"Bearer {await self._bearer_token()}",
         }
 
+    @staticmethod
+    def _requested_wait(headers: Any | None) -> float | None:
+        """Return the seconds of a valid ``Retry-After`` header."""
+        retry_after = headers.get("Retry-After") if headers is not None else None
+        return _retry_after_seconds(retry_after) if retry_after else None
+
     @classmethod
     def _retry_delay(cls, attempt: int, headers: Any | None) -> float:
         """Compute the backoff delay for a retry attempt (0-indexed).
@@ -571,8 +615,7 @@ class OpenProjectClient:
         A valid ``Retry-After`` header (seconds or an HTTP date) wins over the
         exponential backoff of ``_BACKOFF_BASE * 2**attempt``.
         """
-        retry_after = headers.get("Retry-After") if headers is not None else None
-        seconds = _retry_after_seconds(retry_after) if retry_after else None
+        seconds = cls._requested_wait(headers)
         if seconds is not None:
             return seconds
         backoff: float = cls._BACKOFF_BASE * (2**attempt)
@@ -625,7 +668,6 @@ class OpenProjectClient:
         return await self._send(
             method,
             endpoint,
-            aiohttp.ClientTimeout(total=self._TIMEOUT_SECONDS),
             lambda headers: {"headers": headers, "json": data},
         )
 
@@ -633,8 +675,8 @@ class OpenProjectClient:
         self,
         method: str,
         endpoint: str,
-        timeout: aiohttp.ClientTimeout,
         build_content: Callable[[dict[str, str]], dict[str, Any]],
+        limit: TimeLimit | None = None,
     ) -> dict:
         """Send a request, and send it again only if that cannot repeat a write.
 
@@ -649,12 +691,20 @@ class OpenProjectClient:
         method follows a 307 or 308 on the same origin: OpenProject answers so for
         an endpoint that moved, before it does anything.
 
+        All attempts and waits together end at the time limit of the tool call. A
+        write can use all the time that is left, but it starts only if there is
+        enough time for a connection and a normal answer. A read that gets no answer
+        is stopped earlier, so that there is time to send it again. The connection
+        (DNS, TCP and TLS) has a shorter limit, because its time does not depend on
+        the work that OpenProject does. It also ends early enough to leave a write
+        its time.
+
         Args:
             method: HTTP method
             endpoint: API endpoint path
-            timeout: Limits for one attempt
             build_content: Takes the headers of the client, and returns the headers and
                 body arguments for one attempt
+            limit: Time limit of the request in place of that of the tool call
 
         Raises:
             OpenProjectAPIError: If OpenProject refused the request
@@ -665,7 +715,12 @@ class OpenProjectClient:
         is_write = method != "GET" and not endpoint.endswith("/form")
         safe_url = self._without_credentials(url)
         logger.debug(f"API Request: {method} {safe_url}")
-        request_headers = await self._request_headers()
+        limit = limit or current_time_limit()
+        min_answer_seconds = self.MIN_WRITE_TIME if is_write else 0.0
+        min_seconds = min_answer_seconds + self._MIN_CONNECT_TIME if is_write else 0.0
+        request_headers = await self._headers_in_time(
+            method, safe_url, is_write, limit, min_seconds
+        )
 
         async with (
             self._new_session(for_writes=True)
@@ -673,8 +728,19 @@ class OpenProjectClient:
             else session_of(self, self._new_session)
         ) as session:
             attempt = 0
+            failure = ""
             while True:
-                delivery = _Delivery()
+                start = time.monotonic()
+                seconds = limit.remaining()
+                if seconds <= min_seconds:
+                    raise self._too_late(method, safe_url, is_write, limit, failure)
+                read_seconds = self._READ_SHARE * limit.seconds
+                is_shortened = not is_write and read_seconds < seconds
+                if is_shortened:
+                    seconds = read_seconds
+                delivery = _Delivery(
+                    min(self._CONNECT_TIMEOUT, seconds - min_answer_seconds)
+                )
                 headers = None
                 body = None
                 request_params: dict[str, Any] = {
@@ -682,13 +748,16 @@ class OpenProjectClient:
                     "url": url,
                     "allow_redirects": method == "GET",
                     "trace_request_ctx": delivery,
-                    "timeout": timeout,
+                    "timeout": aiohttp.ClientTimeout(total=seconds),
                     **build_content(request_headers),
                 }
                 if self.proxy:
                     request_params["proxy"] = self.proxy
                 try:
-                    async with session.request(**request_params) as response:
+                    async with (
+                        delivery.connect_timer,
+                        session.request(**request_params) as response,
+                    ):
                         delivery.status = response.status
                         headers = response.headers
                         if method != "GET" and 300 <= response.status < 400:
@@ -707,11 +776,27 @@ class OpenProjectClient:
                             )
                         body = (await response.read()).decode(errors="replace")
                         logger.debug(f"Response status: {response.status}")
-                except (TimeoutError, aiohttp.ClientError) as e:
-                    label = (
-                        "Timeout" if isinstance(e, TimeoutError) else "Network error"
-                    )
-                    failure = f"{label} accessing {safe_url}: {self._without_credentials(str(e))}"
+                except (aiohttp.ClientError, TimeoutError) as e:
+                    took = describe_seconds(time.monotonic() - start)
+                    if not isinstance(e, TimeoutError):
+                        failure = (
+                            f"Network error accessing {safe_url}: "
+                            f"{self._without_credentials(str(e))}"
+                        )
+                    elif not delivery.is_connecting:
+                        failure = f"Timeout accessing {safe_url}: no complete answer in {took}"
+                        if is_shortened:
+                            failure += (
+                                f", the limit for one attempt to read "
+                                f"({self._READ_SHARE:.0%} of {SETTING})"
+                            )
+                    else:
+                        took = describe_seconds(delivery.connect_seconds)
+                        failure = (
+                            f"Timeout accessing {safe_url}: no connection (DNS, TCP and "
+                            f"TLS) in {took}. Check the network, the VPN or proxy, and "
+                            f"OPENPROJECT_URL"
+                        )
                 else:
                     if response.status < 400:
                         return self._parse_body(method, response.status, body, is_write)
@@ -720,6 +805,8 @@ class OpenProjectClient:
                 status = delivery.status
                 is_refused = status is not None and 400 <= status < 500
                 if is_write and delivery.reached_server and not is_refused:
+                    if limit.remaining() <= 0:
+                        failure += f"\n\n{limit.explain()}"
                     raise self._unconfirmed(method, status, failure)
                 if body is not None and status is not None:
                     failure = self._format_error_message(status, body)
@@ -733,23 +820,84 @@ class OpenProjectClient:
                 if is_refused and status != 429 and (is_write or body is not None):
                     raise OpenProjectAPIError(failure, body or "", status)
                 if is_write and not delivery.reached_server:
-                    failure += "\n\nThe request was not sent. Nothing was written."
+                    note = "\n\nThe request was not sent. This request wrote nothing."
+                elif is_write:
+                    note = "\n\nThis request wrote nothing."
+                else:
+                    note = ""
 
                 delay = self._retry_delay(attempt, headers)
-                if delay > self._MAX_RETRY_AFTER:
-                    raise Exception(
-                        f"{failure}\n\nThe server asks to wait {delay:.0f} s before "
-                        f"the next request."
+                if self._requested_wait(headers):
+                    note += (
+                        f"\n\n{REQUESTED_WAIT} {describe_seconds(delay)} before the "
+                        f"next request."
                     )
                 attempt += 1
-                if attempt == self._MAX_RETRIES:
-                    logger.error(f"{method} {safe_url} failed: {failure}")
-                    raise Exception(failure)
+                is_last = attempt == self._MAX_RETRIES or delay > self._MAX_RETRY_AFTER
+                is_late = delay + min_seconds >= limit.remaining()
+                if is_last or is_late:
+                    limit.last_failure = failure
+                    if not is_last or limit.remaining() <= 0:
+                        note += f"\n\n{limit.explain()}"
+                    logger.error(f"{method} {safe_url} failed: {failure}{note}")
+                    raise Exception(f"{failure}{note}")
                 logger.warning(
-                    f"{method} {safe_url}: {failure}; "
+                    f"{method} {safe_url}: {failure}{note}; "
                     f"retry {attempt}/{self._MAX_RETRIES - 1} in {delay:.1f}s"
                 )
                 await wait_before_repeat(delay)
+
+    async def _headers_in_time(
+        self,
+        method: str,
+        safe_url: str,
+        is_write: bool,
+        limit: TimeLimit,
+        min_seconds: float,
+    ) -> dict[str, str]:
+        """Return the headers, or raise if the login leaves no time for the request.
+
+        Over HTTP, the login asks the identity provider for a token.
+        """
+        start = time.monotonic()
+        seconds = limit.remaining() - min_seconds
+        if seconds <= 0:
+            raise self._too_late(method, safe_url, is_write, limit, "")
+        login_timer = asyncio.timeout(seconds)
+        try:
+            async with login_timer:
+                return await self._request_headers()
+        except TimeoutError:
+            if not login_timer.expired():
+                raise
+        took = describe_seconds(time.monotonic() - start)
+        limit.last_failure = f"The login for OpenProject did not finish in {took}."
+        raise self._too_late(method, safe_url, is_write, limit, "")
+
+    def _too_late(
+        self,
+        method: str,
+        safe_url: str,
+        is_write: bool,
+        limit: TimeLimit,
+        failure: str,
+    ) -> Exception:
+        """Build the error for a request that the time limit leaves no time for.
+
+        ``failure`` is the reason why the previous attempt of this request failed.
+        """
+        text = f"{method} {safe_url} was not sent{' again' if failure else ''}."
+        if is_write:
+            min_seconds = self.MIN_WRITE_TIME + self._MIN_CONNECT_TIME
+            text += (
+                f" This request wrote nothing. A write starts only if at least "
+                f"{min_seconds:g} s are left, because a write that is cut off has an "
+                f"unknown result."
+            )
+        cause = "The requests before it took too long."
+        if failure or limit.last_failure:
+            cause = f"Earlier in this call: {failure or limit.last_failure}"
+        return Exception(f"{text}\n\n{cause}\n\n{limit.explain()}")
 
     def _redirected(
         self,
@@ -772,7 +920,7 @@ class OpenProjectClient:
         )
         if is_write and status in (302, 303):
             return self._unconfirmed(method, None, f"{failure} {hint}")
-        return Exception(f"{failure} Nothing was written. {hint}")
+        return Exception(f"{failure} This request wrote nothing. {hint}")
 
     def _parse_body(
         self, method: str, status: int, body: str, is_write: bool
@@ -2239,6 +2387,8 @@ class OpenProjectClient:
         OpenProject v3 attachment upload requires a two-part multipart body:
           - 'metadata': JSON part with {"fileName": "...", "contentType": "..."}
           - 'file': binary part with the actual file bytes
+
+        An upload has at least 60 s, also if less is left of the tool call.
         """
 
         def build_content(headers: dict[str, str]) -> dict[str, Any]:
@@ -2258,9 +2408,10 @@ class OpenProjectClient:
             }
             return {"headers": headers, "data": form}
 
-        return await self._send(
-            "POST", endpoint, aiohttp.ClientTimeout(total=60), build_content
-        )
+        limit = current_time_limit()
+        if limit.remaining() < self._UPLOAD_SECONDS:
+            limit = TimeLimit(self._UPLOAD_SECONDS, "one upload")
+        return await self._send("POST", endpoint, build_content, limit)
 
     _ATTACHMENT_CONTAINERS: ClassVar[frozenset[str]] = frozenset(
         {"work_packages", "wiki_pages", "projects"}

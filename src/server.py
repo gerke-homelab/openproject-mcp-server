@@ -6,16 +6,19 @@ Main server file that initializes FastMCP and registers all tools.
 
 import asyncio
 import logging
+import math
 import os
 from typing import TYPE_CHECKING, Any
 
 from dotenv import load_dotenv
 from fastmcp import FastMCP
+from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 
 from src.client import OpenProjectClient, without_credentials
 from src.config import load_http_settings
 from src.limits import MCP_BODY_BYTES, RequestGuard
 from src.log_format import FORMAT, LineFormatter
+from src.time_limit import DEFAULT_SECONDS, SETTING, time_limit
 
 if TYPE_CHECKING:
     from src.remote import RemoteAccess
@@ -40,6 +43,33 @@ def _parse_tags(env_var: str) -> set[str] | None:
     return {t.strip() for t in val.split(",") if t.strip()}
 
 
+def _parse_seconds(env_var: str, default: float, minimum: float) -> float:
+    """Parse a number of seconds from an env var."""
+    val = os.getenv(env_var, "").strip()
+    if not val:
+        return default
+    try:
+        seconds = float(val)
+    except ValueError:
+        seconds = math.nan
+    if not (math.isfinite(seconds) and seconds >= minimum):
+        raise ValueError(
+            f"{env_var} must be a number of seconds, at least {minimum:g}, not {val!r}"
+        )
+    return seconds
+
+
+class ToolTimeLimit(Middleware):
+    """Give each tool call one time limit, which the API client enforces."""
+
+    def __init__(self, seconds: float):
+        self.seconds = seconds
+
+    async def on_call_tool(self, context: MiddlewareContext, call_next: CallNext):
+        with time_limit(self.seconds):
+            return await call_next(context)
+
+
 class OpenProjectMCP(FastMCP):
     """A server that has no HTTP form without a login."""
 
@@ -60,6 +90,13 @@ class OpenProjectMCP(FastMCP):
 _http = load_http_settings(os.environ)
 
 mcp = OpenProjectMCP(name="openproject-mcp")
+mcp.add_middleware(
+    ToolTimeLimit(
+        _parse_seconds(
+            SETTING, DEFAULT_SECONDS, minimum=2 * OpenProjectClient.MIN_WRITE_TIME
+        )
+    )
+)
 
 _include_tags = _parse_tags("OPENPROJECT_MCP_INCLUDE_TAGS")
 _exclude_tags = _parse_tags("OPENPROJECT_MCP_EXCLUDE_TAGS")
@@ -166,10 +203,13 @@ except RuntimeError as e:
 
 
 def main() -> None:
-    """Entrypoint for the `openproject-mcp` CLI script: stdio, or HTTP if configured."""
+    """Entrypoint for the `openproject-mcp` CLI script: stdio, or HTTP if configured.
+
+    The FastMCP banner asks PyPI for a newer FastMCP, and blocks the start.
+    """
     global _remote
     if _http is None:
-        mcp.run(transport="stdio")
+        mcp.run(transport="stdio", show_banner=False)
         return
 
     from src.remote import RemoteAccess, serve

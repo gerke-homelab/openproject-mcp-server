@@ -13,6 +13,7 @@ import pytest
 from aiohttp import web
 
 from src.client import OpenProjectClient
+from src.time_limit import current_time_limit, time_limit
 from src.tools.projects import get_subprojects
 from src.tools.watchers import get_activity
 from src.tools.work_packages import get_work_package
@@ -109,7 +110,7 @@ async def _serving():
     server = _Server()
     app = web.Application()
     app.router.add_route("*", "/{path:.*}", server.handle)
-    runner = web.AppRunner(app, handler_cancellation=True)
+    runner = web.AppRunner(app, handler_cancellation=True, shutdown_timeout=0.1)
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", 0)
     await site.start()
@@ -311,28 +312,29 @@ async def test_shared_session_is_closed_at_the_end_of_the_block(error):
 
 
 async def test_request_without_an_answer_ends_with_a_timeout(monkeypatch):
-    monkeypatch.setattr(OpenProjectClient, "_TIMEOUT_SECONDS", 0.05)
     monkeypatch.setattr(OpenProjectClient, "_MAX_RETRIES", 1)
     async with _serving() as server:
         server.answers_after = {PROJECT: "never"}
         client = OpenProjectClient(base_url=server.url, api_key="k")
-        with pytest.raises(Exception, match=r"^Timeout accessing"):
+        with time_limit(1), pytest.raises(Exception, match=r"^Timeout accessing"):
             await asyncio.wait_for(client._request("GET", "/projects/1"), 10)
 
 
-async def test_upload_has_a_longer_time_limit_than_other_requests(monkeypatch):
-    monkeypatch.setattr(OpenProjectClient, "_TIMEOUT_SECONDS", 0.05)
-    monkeypatch.setattr(OpenProjectClient, "_MAX_RETRIES", 1)
+async def test_upload_has_a_longer_time_limit_than_other_requests():
     async with _serving() as server:
         server.answers_after = {PROJECT: "never", UPLOAD: "released"}
         client = OpenProjectClient(base_url=server.url, api_key="k")
-        async with shared_sessions():
+        with time_limit(1):
+            limit = current_time_limit()
             upload = asyncio.ensure_future(
                 client.upload_attachment("work_packages", 929, b"x", "a.txt")
             )
             await asyncio.wait_for(server.arrived[UPLOAD].wait(), 10)
             with pytest.raises(Exception, match=r"^Timeout accessing"):
-                await client._request("GET", "/projects/1")
+                await asyncio.wait_for(client._request("GET", "/projects/1"), 10)
+            assert current_time_limit() is limit
+            await asyncio.sleep(max(0, limit.remaining()))
+            assert limit.remaining() <= 0
             server.arrived["released"].set()
             assert await asyncio.wait_for(upload, 10) == {"id": 3}
 
