@@ -57,6 +57,7 @@ testpaths = ["tests/unit"]
 python_files = "test_*.py"
 python_functions = "test_*"
 addopts = "-m 'not integration'"
+empty_parameter_set_mark = "fail_at_collect"
 markers = [
     "integration: live tests requiring OPENPROJECT_URL and OPENPROJECT_API_KEY",
 ]
