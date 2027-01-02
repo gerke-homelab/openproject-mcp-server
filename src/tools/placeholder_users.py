@@ -92,6 +92,7 @@ async def get_placeholder_user(placeholder_id: int) -> str:
         "write",
         "placeholder-users",
         "placeholder-users-write",
+        "admin",
         "create_placeholder_user",
     }
 )
@@ -124,6 +125,7 @@ async def create_placeholder_user(name: str) -> str:
         "write",
         "placeholder-users",
         "placeholder-users-write",
+        "admin",
         "update_placeholder_user",
     }
 )

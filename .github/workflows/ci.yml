@@ -202,23 +202,49 @@ jobs:
         if: env.CODE == 'true'
         run: uv run python scripts/audit_dependencies.py --base HEAD^1
 
+  image:
+    needs: detect-changes
+    if: ${{ !cancelled() }}
+    env:
+      CODE: >-
+        ${{ github.event_name != 'pull_request'
+        || needs.detect-changes.result != 'success'
+        || needs.detect-changes.outputs.code == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        if: env.CODE == 'true'
+        with:
+          persist-credentials: false
+
+      - name: Build the image
+        if: env.CODE == 'true'
+        run: docker build --tag openproject-mcp:smoke .
+
+      - name: Smoke test the image
+        if: env.CODE == 'true'
+        run: python3 scripts/smoke_test_image.py openproject-mcp:smoke
+
   # Always runs, so the required `test` context reports even when a job it
   # needs is skipped, cancelled or failed; it passes only if every one passed.
   test:
-    needs: [test-matrix, coverage, dependency-audit]
+    needs: [test-matrix, coverage, dependency-audit, image]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     permissions: {}
     steps:
-      - name: Require the matrix, the coverage limit and the dependency audit
+      - name: Require the matrix, the coverage limit, the dependency audit and the image
         env:
           RESULTS: >-
             ${{ needs.test-matrix.result }} ${{ needs.coverage.result }}
-            ${{ needs.dependency-audit.result }}
+            ${{ needs.dependency-audit.result }} ${{ needs.image.result }}
         run: |
           for result in ${RESULTS}; do
             if [ "${result}" != "success" ]; then
-              echo "matrix, coverage and audit results: ${RESULTS}" >&2
+              echo "matrix, coverage, audit and image results: ${RESULTS}" >&2
               exit 1
             fi
           done

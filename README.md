@@ -96,6 +96,13 @@ Add to your project `.mcp.json` or global `~/.claude/settings.json`:
 
 **Tip:** Start with `OPENPROJECT_MCP_EXCLUDE_TAGS=write` (read-only) for daily use. Expand to specific resources (e.g., `work-packages,projects`) or remove the filter for full access.
 
+### Remote access with OAuth
+
+The server can also run as an HTTP service for Claude on the web and mobile, Claude Code,
+VS Code and chosen GitHub Actions jobs. People log in at your identity provider, and each
+call reaches OpenProject as that person, without an API key. See
+[Remote access over HTTP](docs/remote-access.md) for the setup and the security model.
+
 ---
 
 ## Configuration
@@ -103,12 +110,14 @@ Add to your project `.mcp.json` or global `~/.claude/settings.json`:
 | Environment variable | Required | Description |
 |---|---|---|
 | `OPENPROJECT_URL` | ✅ | Base URL of your OpenProject instance |
-| `OPENPROJECT_API_KEY` | ✅ | API token from Account settings → Access tokens |
+| `OPENPROJECT_API_KEY` | ✅ (stdio) | API token from Account settings → Access tokens. HTTP mode refuses it |
 | `OPENPROJECT_PROXY` | — | HTTP proxy URL (e.g. `http://proxy.company.com:8080`) |
 | `OPENPROJECT_CA_BUNDLE` | — | PEM bundle trusted in addition to the OS trust store. Set it only where the OS store lacks the CA (Linux containers, CI) |
 | `OPENPROJECT_MCP_INCLUDE_TAGS` | — | Comma-separated tags — only expose matching tools |
 | `OPENPROJECT_MCP_EXCLUDE_TAGS` | — | Comma-separated tags — hide matching tools |
 | `LOG_LEVEL` | — | `DEBUG`, `INFO` (default), `WARNING`, `ERROR` |
+
+HTTP mode has more settings: see [Remote access over HTTP](docs/remote-access.md#settings).
 
 TLS certificates are verified against the operating system's trust store (macOS
 keychain, Windows certificate store, or the system CA bundle on Linux), through
@@ -217,17 +226,26 @@ See `docs/integration-test-setup.md` for the full click-ops checklist required t
 src/
   client.py          — Async OpenProject API v3 client (aiohttp, retry/backoff)
   server.py          — FastMCP server + env-var tag filtering
+  config.py          — HTTP mode settings and their checks
+  remote.py          — HTTP mode: login, token exchange, one client per call
+  login.py           — HTTP mode: FastMCP's OAuth proxy, adapted to a public address
+  client_documents.py — HTTP mode: clients that a document on a known host describes
+  limits.py          — HTTP mode: limits for every request
+  log_format.py      — One record is one log line
+  github_actions.py  — Which GitHub Actions jobs may read
   tools/             — One module per API domain (26 modules)
   utils/
     formatting.py    — Markdown formatters
     report_formatter.py — Weekly report generation
 scripts/
   setup_test_project.py — One-time integration test environment setup
+  smoke_test_image.py — Checks a built container image
 tests/
   unit/              — 192 network-free unit tests
   integration/       — 79 live integration tests (pytest -m integration)
 docs/
   integration-test-setup.md — Click-ops checklist for test environment
+  remote-access.md   — HTTP mode for self-hosters
   superpowers/plans/ — Phase-by-phase API coverage master plan
 ```
 
