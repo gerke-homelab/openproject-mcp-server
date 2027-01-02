@@ -32,6 +32,7 @@ class _Server:
     """An OpenProject that answers from ``answers`` and records what it gets.
 
     ``answers_after`` holds back the answer for one path until another arrives.
+    A path in ``recovering`` gives its error only once.
     """
 
     def __init__(self):
@@ -44,6 +45,7 @@ class _Server:
         self.arrived: defaultdict[str, asyncio.Event] = defaultdict(asyncio.Event)
         self.answers_after: dict[str, str] = {}
         self.errors: dict[str, int] = {}
+        self.recovering: set[str] = set()
         wp = work_package(929, "Phase J", customField3="5")
         wp["_links"]["schema"] = {"href": SCHEMA}
         ends = ((929, "Phase J"), (930, "Next"))
@@ -77,6 +79,8 @@ class _Server:
             self.cancelled.append(request.path)
             raise
         status = self.errors.get(request.path, 200)
+        if request.path in self.recovering:
+            self.errors.pop(request.path, None)
         body = (
             self.answers[request.path]
             if status == 200
@@ -85,6 +89,17 @@ class _Server:
         return web.json_response(
             body, status=status, headers={"Set-Cookie": "session=abc; Path=/"}
         )
+
+
+class _SecondSet(asyncio.Event):
+    """An event that happens when it is set for the second time."""
+
+    sets = 0
+
+    def set(self):
+        self.sets += 1
+        if self.sets == 2:
+            super().set()
 
 
 @asynccontextmanager
@@ -383,6 +398,60 @@ async def test_reads_and_forms_share_a_connection_and_each_write_has_its_own():
             assert len(server.connections) == 3
             await client._request("GET", "/work_packages/929")
             assert len(server.connections) == 3
+
+
+@pytest.mark.parametrize(
+    ("call", "needed", "beside"),
+    [(_get_work_package, WP, ACTIVITIES), (_get_subprojects, PROJECT, PROJECTS)],
+)
+async def test_request_beside_a_refused_one_is_not_repeated(
+    call, needed, beside, monkeypatch
+):
+    monkeypatch.setattr(OpenProjectClient, "_BACKOFF_BASE", 0.01)
+    async with _serving() as server:
+        server.errors = {needed: 503, beside: 503}
+        server.answers_after = {needed: beside}
+        text = await asyncio.wait_for(call(server), 10)
+
+    assert f"error of {needed}" in text
+    assert server.requests.count(f"GET {needed}") == OpenProjectClient._MAX_RETRIES
+    assert server.requests.count(f"GET {beside}") == 1
+
+
+async def test_refused_activities_are_repeated_when_the_work_package_is_there(
+    monkeypatch,
+):
+    monkeypatch.setattr(OpenProjectClient, "_BACKOFF_BASE", 0.01)
+    async with _serving() as server:
+        server.errors = {ACTIVITIES: 503}
+        server.recovering = {ACTIVITIES}
+        text = await asyncio.wait_for(_get_work_package(server), 10)
+        assert "First comment." in text
+        assert server.requests.count(f"GET {ACTIVITIES}") == 2
+
+        server.errors = {ACTIVITIES: 503}
+        server.recovering = set()
+        server.requests.clear()
+        text = await asyncio.wait_for(_get_work_package(server), 10)
+        assert "Phase J" in text
+        assert "First comment." not in text
+        assert (
+            server.requests.count(f"GET {ACTIVITIES}") == OpenProjectClient._MAX_RETRIES
+        )
+
+
+async def test_slow_schema_does_not_delay_the_repeat_of_the_activities(monkeypatch):
+    monkeypatch.setattr(OpenProjectClient, "_BACKOFF_BASE", 0.01)
+    async with _serving() as server:
+        server.errors = {ACTIVITIES: 503}
+        server.recovering = {ACTIVITIES}
+        server.arrived[ACTIVITIES] = second_read = _SecondSet()
+        server.answers_after = {SCHEMA: ACTIVITIES}
+        text = await asyncio.wait_for(_get_work_package(server), 10)
+
+    assert second_read.is_set()
+    assert "| Story Points | customField3 | 5 |" in text
+    assert "First comment." in text
 
 
 async def test_shared_connection_keeps_no_cookies():

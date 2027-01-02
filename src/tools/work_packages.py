@@ -1,5 +1,6 @@
 """Work package management tools."""
 
+import asyncio
 import json
 import logging
 from collections.abc import Awaitable, Callable
@@ -1099,10 +1100,11 @@ async def get_work_package(work_package_id: int, all_comments: bool = False) -> 
 
         async with started(
             _optional(client.get_work_package_activities, work_package_id)
-        ) as activities_request:
+        ) as read_activities:
             wp = await client.get_work_package(work_package_id)
-            schema = await _optional(_read_schema, client, wp)
-            activities_result = await activities_request
+            schema, activities_result = await asyncio.gather(
+                _optional(_read_schema, client, wp), read_activities()
+            )
 
         relations: list[dict[str, Any]] | None = None
         relations_note = ""

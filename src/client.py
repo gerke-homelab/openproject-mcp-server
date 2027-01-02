@@ -4,7 +4,6 @@ OpenProject API Client
 A comprehensive async client for OpenProject API v3 with proxy support.
 """
 
-import asyncio
 import base64
 import json
 import logging
@@ -23,6 +22,7 @@ from urllib.parse import quote, urljoin, urlsplit
 import aiohttp
 import truststore
 
+from src.utils.concurrency import wait_before_repeat
 from src.utils.id_filters import ID_LIST_SHAPE
 from src.utils.sessions import session_of
 
@@ -746,7 +746,7 @@ class OpenProjectClient:
                     f"{method} {safe_url}: {failure}; "
                     f"retry {attempt}/{self._MAX_RETRIES - 1} in {delay:.1f}s"
                 )
-                await asyncio.sleep(delay)
+                await wait_before_repeat(delay)
 
     def _redirected(
         self,

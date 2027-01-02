@@ -372,12 +372,12 @@ async def get_subprojects(parent_id: int) -> str:
     try:
         client = get_client()
 
-        async with started(client.get_subprojects(parent_id)) as children:
+        async with started(client.get_subprojects(parent_id)) as read_children:
             try:
                 parent_project = await client.get_project(parent_id)
             except Exception as e:
                 return format_error(f"Parent project #{parent_id} not found: {e!s}")
-            result = await children
+            result = await read_children()
         subprojects = result.get("_embedded", {}).get("elements", [])
 
         if not subprojects:
