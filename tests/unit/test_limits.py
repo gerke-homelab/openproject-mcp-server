@@ -355,7 +355,7 @@ async def test_the_server_counts_large_bodies_for_each_user(server):
         other_user = await post_raw(
             http, server.url, tokens["alice"], b" " * (7 * MEBIBYTE)
         )
-        same_user = await post_raw(http, server.url, tokens["bob"], b" " * MEBIBYTE)
+        same_user = await post_raw(http, server.url, tokens["bob"], b"[" * 10000)
         end.set()
         await asyncio.gather(held, return_exceptions=True)
     assert other_user.status_code < 500
