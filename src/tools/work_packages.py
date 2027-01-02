@@ -5,16 +5,18 @@ import json
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, GetJsonSchemaHandler, model_validator
+from pydantic.json_schema import JsonSchemaValue
+from pydantic_core import CoreSchema
 
 from src.client import (
     OpenProjectClient,
     UnconfirmedWriteError,
     ValueNotStoredError,
 )
-from src.server import get_client
+from src.server import allows_tool, get_client
 from src.tool_registry import tracked_tool
 from src.tools.relation_writes import NewRelation, add_relations
 from src.tools.tool_input import ClearableInput, ToolInput
@@ -39,8 +41,48 @@ from src.utils.id_filters import IdList, id_filter
 logger = logging.getLogger(__name__)
 
 
+def _own_tool(resource: str, name: str) -> tuple[str, frozenset[str]]:
+    return name, frozenset({"write", resource, f"{resource}-write", name})
+
+
+OWN_TOOLS = {
+    "parent_id": _own_tool("hierarchy", "set_work_package_parent"),
+    "relations": _own_tool("relations", "create_work_package_relation"),
+    "comment": _own_tool("activities", "add_work_package_comment"),
+}
+
+
+class CombinedWriteInput(ToolInput):
+    """Input whose fields can do the write of another tool.
+
+    If the tag filter hides that tool, the field is refused and is not in the
+    definition. Otherwise a filter on the tool would not prevent its write.
+    """
+
+    @model_validator(mode="after")
+    def _refuse_writes_of_hidden_tools(self) -> Self:
+        for field, (tool, tags) in OWN_TOOLS.items():
+            if getattr(self, field, None) and not allows_tool(tags):
+                raise ValueError(
+                    f"{field} is not available: the tag filter of this server hides "
+                    f"{tool}, which does the same write. Nothing was written."
+                )
+        return self
+
+    @classmethod
+    def __get_pydantic_json_schema__(
+        cls, core_schema: CoreSchema, handler: GetJsonSchemaHandler
+    ) -> JsonSchemaValue:
+        schema = handler(core_schema)
+        properties = handler.resolve_ref_schema(schema)["properties"]
+        for field, (_, tags) in OWN_TOOLS.items():
+            if not allows_tool(tags):
+                properties.pop(field, None)
+        return schema
+
+
 # Pydantic models for type-safe input validation
-class CreateWorkPackageInput(ToolInput):
+class CreateWorkPackageInput(CombinedWriteInput):
     """Input model for creating work packages with validation."""
 
     project_id: int = Field(
@@ -92,7 +134,7 @@ class CreateWorkPackageInput(ToolInput):
         return self
 
 
-class UpdateWorkPackageInput(ClearableInput):
+class UpdateWorkPackageInput(CombinedWriteInput, ClearableInput):
     """Input model for updating work packages with validation.
 
     An omitted field keeps its value. An explicit null clears the field.
