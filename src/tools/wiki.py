@@ -8,7 +8,8 @@ API. This module exposes the one real endpoint.
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
-from src.utils.formatting import format_error, format_wiki_page_detail
+from src.utils.formatting import format_wiki_page_detail
+from src.utils.tool_errors import tool_errors
 
 
 @tracked_tool(tags={"read", "wiki", "wiki-read", "get_wiki_page"})
@@ -25,9 +26,7 @@ async def get_wiki_page(wiki_page_id: int) -> str:
     Returns:
         Full wiki page content in Markdown
     """
-    try:
+    with tool_errors("get wiki page"):
         client = get_client()
         page = await client.get_wiki_page_by_id(wiki_page_id)
         return format_wiki_page_detail(page)
-    except Exception as e:
-        return format_error(f"Failed to get wiki page: {e!s}")

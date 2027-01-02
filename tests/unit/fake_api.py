@@ -3,7 +3,7 @@
 from copy import deepcopy
 from typing import Any
 
-from src.client import OpenProjectClient
+from src.client import OpenProjectClient, OpenProjectError
 
 REFUSAL = "API Error 422: the server refused this"
 
@@ -27,13 +27,13 @@ class FakeApi:
         if method != "GET":
             self.writes.append((method, endpoint, deepcopy(data)))
         if method == self.refused_method:
-            raise Exception(REFUSAL)
+            raise OpenProjectError(REFUSAL)
         if method == "DELETE":
             return {}
         if method == "POST":
             return {"id": 900, **(data or {})}
         if endpoint not in self.resources:
-            raise Exception(f"API Error 404: {endpoint}")
+            raise OpenProjectError(f"API Error 404: {endpoint}")
         stored = deepcopy(self.resources[endpoint])
         if method == "GET":
             return stored

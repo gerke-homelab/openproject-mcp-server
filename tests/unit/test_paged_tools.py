@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from live_shapes import collection, link, paged_server, work_package
+from tool_failure import failure
 
 from src.tools.documents import list_documents
 from src.tools.groups import list_groups
@@ -74,7 +75,7 @@ async def test_an_offset_past_the_end_says_so(tool, module, args):
 async def test_a_page_size_above_the_maximum_is_refused(tool, module, args):
     client, requests = paged_server(total=3)
     with patch(f"src.tools.{module}.get_client", return_value=client):
-        text = await tool(**args, page_size=101)
+        text = await failure(tool(**args, page_size=101))
     assert "page_size must be between 1 and 100" in text
     assert requests == []
 

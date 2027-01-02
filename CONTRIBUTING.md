@@ -74,7 +74,10 @@ expires = 2030-01-31
 4. Register the module in `src/server.py`. Each public function in `src/tools/` must be a tool that
    `list_capabilities` shows (`test_tool_registration.py`): start the name of a helper with an
    underscore, or put it in `src/utils/`
-5. Add unit tests in `tests/unit/` and integration tests in `tests/integration/`
+5. Put the body of the tool in `with tool_errors("<what it does>"):`, and raise `ToolError` for a
+   call that failed and for a write that did only a part of its work. Never return an error text: the
+   client would read it as a result (`test_failed_calls_are_errors.py`)
+6. Add unit tests in `tests/unit/` and integration tests in `tests/integration/`
 
 ## Tag convention
 
@@ -102,15 +105,17 @@ first. The `lint-title` job in `pr-title.yml` runs
 `scripts/check_commit_bodies.py`; run it locally with
 `python3 scripts/check_commit_bodies.py origin/main..HEAD`.
 
-For breaking changes, add a `BREAKING CHANGE:` footer in the PR description body:
+For breaking changes, put a `!` before the colon of the PR title, and add a `BREAKING CHANGE:` footer to
+the commit message and the PR body:
 
 ```
-feat(server): remove legacy auth endpoint
+feat(server)!: remove legacy auth endpoint
 
 BREAKING CHANGE: The /auth/v1 endpoint has been removed. Use /auth/v2 instead.
 ```
 
-Release Please reads the `BREAKING CHANGE:` footer and produces a major version bump.
+Release Please reads the squash commit, which takes its subject from the PR title and its body from the
+commit messages. It does not read the PR body.
 
 **Scopes:**
 

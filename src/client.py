@@ -109,7 +109,11 @@ class ValueNotStoredError(ValueError):
         self.resource = resource
 
 
-class OpenProjectAPIError(Exception):
+class OpenProjectError(Exception):
+    """A failed request, with a text that explains it to the caller."""
+
+
+class OpenProjectAPIError(OpenProjectError):
     """OpenProject refused the request (4xx, not 429), so a write changed nothing."""
 
     def __init__(self, message: str, response_text: str, status: int | None = None):
@@ -123,7 +127,7 @@ class OpenProjectAPIError(Exception):
         return _INVALID_QUERY in self.response_text
 
 
-class UnconfirmedWriteError(Exception):
+class UnconfirmedWriteError(OpenProjectError):
     """A write reached the server, but no usable answer says what it did."""
 
 
@@ -814,7 +818,7 @@ class OpenProjectClient:
         Raises:
             OpenProjectAPIError: If OpenProject refused the request
             UnconfirmedWriteError: If a write was sent and its result is not known
-            Exception: If the request fails
+            OpenProjectError: If the request fails
         """
         if data:
             logger.debug(f"Request fields: {sorted(data)}")
@@ -862,7 +866,7 @@ class OpenProjectClient:
         Raises:
             OpenProjectAPIError: If OpenProject refused the request
             UnconfirmedWriteError: If a write was sent and its result is not known
-            Exception: If the request fails
+            OpenProjectError: If the request fails
         """
         url = f"{self.base_url}/api/v3{endpoint}"
         is_write = method != "GET" and not endpoint.endswith("/form")
@@ -993,12 +997,12 @@ class OpenProjectClient:
                     if not is_last or limit.remaining() <= 0:
                         note += f"\n\n{limit.explain()}"
                     logger.error(f"{method} {safe_url} failed: {failure}{note}")
-                    raise Exception(f"{failure}{note}")
+                    raise OpenProjectError(f"{failure}{note}")
                 logger.warning(
                     f"{method} {safe_url}: {failure}{note}; "
                     f"retry {attempt}/{self._MAX_RETRIES - 1} in {delay:.1f}s"
                 )
-                await wait_before_repeat(delay, Exception(f"{failure}{note}"))
+                await wait_before_repeat(delay, OpenProjectError(f"{failure}{note}"))
 
     async def _headers_in_time(
         self,
@@ -1034,7 +1038,7 @@ class OpenProjectClient:
         is_write: bool,
         limit: TimeLimit,
         failure: str,
-    ) -> Exception:
+    ) -> OpenProjectError:
         """Build the error for a request that the time limit leaves no time for.
 
         ``failure`` is the reason why the previous attempt of this request failed.
@@ -1050,7 +1054,7 @@ class OpenProjectClient:
         cause = "The requests before it took too long."
         if failure or limit.last_failure:
             cause = f"Earlier in this call: {failure or limit.last_failure}"
-        return Exception(f"{text}\n\n{cause}\n\n{limit.explain()}")
+        return OpenProjectError(f"{text}\n\n{cause}\n\n{limit.explain()}")
 
     def _redirected(
         self,
@@ -1058,7 +1062,7 @@ class OpenProjectClient:
         target: str,
         status: int,
         is_write: bool,
-    ) -> Exception:
+    ) -> OpenProjectError:
         """Build the error for a redirect that a request other than GET cannot follow.
 
         A 302 or 303 can follow a completed write; the other redirects ask for the
@@ -1073,7 +1077,7 @@ class OpenProjectClient:
         )
         if is_write and status in (302, 303):
             return self._unconfirmed(method, None, f"{failure} {hint}")
-        return Exception(f"{failure} This request wrote nothing. {hint}")
+        return OpenProjectError(f"{failure} This request wrote nothing. {hint}")
 
     def _parse_body(
         self, method: str, status: int, body: str, is_write: bool
@@ -1099,7 +1103,7 @@ class OpenProjectClient:
         )
         if is_write:
             raise self._unconfirmed(method, None, failure)
-        raise Exception(failure)
+        raise OpenProjectError(failure)
 
     @staticmethod
     def _unconfirmed(
@@ -1732,7 +1736,7 @@ class OpenProjectClient:
                 )
                 allowed_ids = {s["id"] for s in allowed}
                 if target_status_id not in allowed_ids:
-                    raise Exception(
+                    raise OpenProjectError(
                         await self._describe_refused_transition(
                             work_package_id, target_status_id, allowed
                         )
@@ -2070,7 +2074,7 @@ class OpenProjectClient:
             Dict: User information including permissions
 
         Raises:
-            Exception: If the request fails
+            OpenProjectError: If the request fails
         """
         return await self._request("GET", "/users/me")
 

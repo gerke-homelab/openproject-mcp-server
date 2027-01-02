@@ -10,7 +10,7 @@ of the core OpenProject v3 API spec and are not implemented here.
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
-from src.utils.formatting import format_error
+from src.utils.tool_errors import tool_errors
 
 
 @tracked_tool(tags={"read", "budgets", "budgets-read", "list_budgets"})
@@ -23,7 +23,7 @@ async def list_budgets(project_id: int) -> str:
     Returns:
         List of budgets with their details, or a message if none exist
     """
-    try:
+    with tool_errors("list budgets"):
         client = get_client()
         result = await client.get_project_budgets(project_id)
         budgets = result.get("_embedded", {}).get("elements", [])
@@ -38,8 +38,6 @@ async def list_budgets(project_id: int) -> str:
                 text += f"  Description: {b['description']['raw']}\n"
             text += "\n"
         return text
-    except Exception as e:
-        return format_error(f"Failed to list budgets: {e!s}")
 
 
 @tracked_tool(tags={"read", "budgets", "budgets-read", "get_budget"})
@@ -52,7 +50,7 @@ async def get_budget(budget_id: int) -> str:
     Returns:
         Budget details
     """
-    try:
+    with tool_errors(f"get budget #{budget_id}"):
         client = get_client()
         b = await client.get_budget(budget_id)
 
@@ -64,5 +62,3 @@ async def get_budget(budget_id: int) -> str:
         if project:
             text += f"**Project**: {project}\n"
         return text
-    except Exception as e:
-        return format_error(f"Failed to get budget #{budget_id}: {e!s}")

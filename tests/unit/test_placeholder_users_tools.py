@@ -11,6 +11,8 @@ sys.path.insert(
     0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 )
 
+from tool_failure import failure
+
 from src.tools.placeholder_users import (
     create_placeholder_user,
     delete_placeholder_user,
@@ -96,5 +98,5 @@ async def test_delete_placeholder_user_403():
             side_effect=Exception("API Error 403")
         )
         mock_get_client.return_value = mock_client
-        result = await delete_placeholder_user(1)
+        result = await failure(delete_placeholder_user(1))
         assert "administrator" in result.lower()

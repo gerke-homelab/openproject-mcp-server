@@ -7,7 +7,8 @@ through the Phase C query tools and the web UI.
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
-from src.utils.formatting import format_error, format_page_footer, validate_pagination
+from src.utils.formatting import format_page_footer, validate_pagination
+from src.utils.tool_errors import tool_errors
 
 
 @tracked_tool(tags={"read", "views", "views-read", "list_views"})
@@ -24,9 +25,8 @@ async def list_views(offset: int = 0, page_size: int = 20) -> str:
     Returns:
         List of views with their IDs, names, and types
     """
-    try:
-        if err := validate_pagination(offset, page_size):
-            return err
+    with tool_errors("list views"):
+        validate_pagination(offset, page_size)
 
         client = get_client()
         result = await client.get_views(offset=offset, page_size=page_size)
@@ -47,9 +47,6 @@ async def list_views(offset: int = 0, page_size: int = 20) -> str:
 
         return text
 
-    except Exception as e:
-        return format_error(f"Failed to list views: {e!s}")
-
 
 @tracked_tool(tags={"read", "views", "views-read", "get_view"})
 async def get_view(view_id: int) -> str:
@@ -61,7 +58,7 @@ async def get_view(view_id: int) -> str:
     Returns:
         View name, type, and associated query details
     """
-    try:
+    with tool_errors(f"get view #{view_id}"):
         client = get_client()
         v = await client.get_view(view_id)
 
@@ -76,6 +73,3 @@ async def get_view(view_id: int) -> str:
         if query:
             text += f"**Query**: {query}\n"
         return text
-
-    except Exception as e:
-        return format_error(f"Failed to get view #{view_id}: {e!s}")

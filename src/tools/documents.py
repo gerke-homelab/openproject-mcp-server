@@ -4,19 +4,19 @@ Note: Documents cannot be created via the v3 API (no POST /documents endpoint).
 Existing documents can be listed, retrieved, and their metadata updated.
 """
 
+from fastmcp.exceptions import ToolError
 from pydantic import Field
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
 from src.utils.formatting import (
-    format_error,
-    format_failure,
     format_notes,
     format_page_footer,
     format_success,
     validate_pagination,
 )
+from src.utils.tool_errors import tool_errors
 
 
 class UpdateDocumentInput(ToolInput):
@@ -39,9 +39,8 @@ async def list_documents(offset: int = 0, page_size: int = 20) -> str:
     Returns:
         List of documents with their titles and IDs
     """
-    try:
-        if err := validate_pagination(offset, page_size):
-            return err
+    with tool_errors("list documents"):
+        validate_pagination(offset, page_size)
 
         client = get_client()
         result = await client.get_documents(offset=offset, page_size=page_size)
@@ -64,9 +63,6 @@ async def list_documents(offset: int = 0, page_size: int = 20) -> str:
 
         return text
 
-    except Exception as e:
-        return format_error(f"Failed to list documents: {e!s}")
-
 
 @tracked_tool(tags={"read", "documents", "documents-read", "get_document"})
 async def get_document(document_id: int) -> str:
@@ -78,7 +74,7 @@ async def get_document(document_id: int) -> str:
     Returns:
         Document title, description, and metadata
     """
-    try:
+    with tool_errors(f"get document #{document_id}"):
         client = get_client()
         d = await client.get_document(document_id)
 
@@ -89,9 +85,6 @@ async def get_document(document_id: int) -> str:
         if d.get("createdAt"):
             text += f"**Created**: {d['createdAt']}\n"
         return text
-
-    except Exception as e:
-        return format_error(f"Failed to get document #{document_id}: {e!s}")
 
 
 @tracked_tool(tags={"write", "documents", "documents-write", "update_document"})
@@ -110,20 +103,17 @@ async def update_document(input: UpdateDocumentInput) -> str:
     Returns:
         Success message with updated document details
     """
-    try:
+    with tool_errors(f"update document #{input.document_id}"):
         data = {}
         if input.title is not None:
             data["title"] = input.title
         if input.description is not None:
             data["description"] = input.description
         if not data:
-            return format_error("No fields provided to update.")
+            raise ToolError("No fields provided to update.")
 
         client = get_client()
         d = await client.update_document(input.document_id, data)
         text = format_success(f"Document #{input.document_id} updated.\n\n")
         text += f"**Title**: {d.get('title', 'N/A')}\n"
         return text + format_notes(d)
-
-    except Exception as e:
-        return format_failure(f"update document #{input.document_id}", e)

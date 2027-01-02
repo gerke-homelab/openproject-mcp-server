@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import pytest
 from pydantic import ValidationError
+from tool_failure import failure
 
 from src.client import OpenProjectClient
 from src.tools.memberships import (
@@ -48,7 +49,7 @@ from src.tools.work_packages import (
 )
 
 
-async def _run(tool, argument, response=None, **options):
+async def _run(tool, argument, response=None, *, fails=False, **options):
     client = OpenProjectClient(base_url="https://op.test", api_key="k")
     calls = []
 
@@ -59,15 +60,28 @@ async def _run(tool, argument, response=None, **options):
     client._request = fake_request  # type: ignore[assignment]
     module = importlib.import_module(tool.__module__)
     with patch.object(module, "get_client", return_value=client):
-        text = await tool(argument, **options)
+        call = tool(argument, **options)
+        text = await (failure(call) if fails else call)
     writes = [c for c in calls if c[0] != "GET" and not c[1].endswith("/form")]
     return text, writes
+
+
+def _links(**paths):
+    return {name: {"href": f"/api/v3/{path}"} for name, path in paths.items()}
+
+
+def _stored_work_package(**paths):
+    return {
+        "subject": "s",
+        "_links": _links(project="projects/1", type="types/1", **paths),
+    }
 
 
 async def test_create_work_package_sends_the_status():
     _, writes = await _run(
         create_work_package,
         CreateWorkPackageInput(project_id=1, subject="s", type_id=1, status_id=7),
+        _stored_work_package(status="statuses/7"),
     )
     assert writes[0][2]["_links"]["status"] == {"href": "/api/v3/statuses/7"}
 
@@ -76,6 +90,7 @@ async def test_create_work_package_sends_an_empty_description():
     _, writes = await _run(
         create_work_package,
         CreateWorkPackageInput(project_id=1, subject="s", type_id=1, description=""),
+        {**_stored_work_package(), "description": {"raw": ""}},
     )
     assert writes[0][2]["description"] == {"raw": ""}
 
@@ -101,7 +116,7 @@ async def test_create_work_package_sends_an_empty_description():
 )
 async def test_lost_value_error_says_that_the_write_happened(tool, argument, outcome):
     schema = {"_embedded": {"schema": {"customField2": {"name": "Points"}}}}
-    text, writes = await _run(tool, argument, schema)
+    text, writes = await _run(tool, argument, schema, fails=True)
     assert len(writes) == 1
     assert f"Work package #42 {outcome}" in text
     assert "Failed to" not in text
@@ -112,27 +127,39 @@ async def test_create_version_sends_the_due_date():
     _, writes = await _run(
         create_version,
         CreateVersionInput(project_id=1, name="v", due_date="2027-02-09"),
+        {
+            "name": "v",
+            "endDate": "2027-02-09",
+            "_links": _links(definingProject="projects/1"),
+        },
     )
     assert writes[0][2]["endDate"] == "2027-02-09"
 
 
 @pytest.mark.parametrize(
-    ("tool", "argument"),
+    ("tool", "argument", "stored"),
     [
         (
             create_membership,
             CreateMembershipInput(
                 project_id=1, user_id=2, role_id=3, notification_message="hi"
             ),
+            {
+                "_links": {
+                    **_links(project="projects/1", principal="users/2"),
+                    "roles": [{"href": "/api/v3/roles/3"}],
+                }
+            },
         ),
         (
             update_membership,
             UpdateMembershipInput(membership_id=1, notification_message="hi"),
+            {},
         ),
     ],
 )
-async def test_membership_notification_is_sent_as_meta(tool, argument):
-    _, writes = await _run(tool, argument)
+async def test_membership_notification_is_sent_as_meta(tool, argument, stored):
+    _, writes = await _run(tool, argument, stored)
     assert writes[0][2]["_meta"] == {"notificationMessage": {"raw": "hi"}}
     assert "notificationMessage" not in writes[0][2]
 
@@ -162,6 +189,7 @@ async def test_create_relation_refuses_lag_that_the_type_does_not_support():
     text, writes = await _run(
         create_work_package_relation,
         CreateRelationInput(from_id=1, to_id=2, type="relates", lag=2),
+        fails=True,
     )
     assert "lag" in text
     assert "✅" not in text
@@ -173,6 +201,7 @@ async def test_update_relation_refuses_lag_that_the_type_does_not_support():
         update_work_package_relation,
         UpdateRelationInput(relation_id=1, lag=2),
         {"type": "relates"},
+        fails=True,
     )
     assert "lag" in text
     assert "✅" not in text
@@ -184,11 +213,12 @@ async def test_lag_is_sent_for_scheduling_relations(relation_type):
     _, created = await _run(
         create_work_package_relation,
         CreateRelationInput(from_id=1, to_id=2, type=relation_type, lag=2),
+        {"type": relation_type, "lag": 2, "_links": _links(to="work_packages/2")},
     )
     _, updated = await _run(
         update_work_package_relation,
         UpdateRelationInput(relation_id=1, lag=3),
-        {"type": relation_type},
+        {"type": relation_type, "lag": 3},
     )
     assert created[0][2]["lag"] == 2
     assert updated[0][2]["lag"] == 3
@@ -285,6 +315,7 @@ async def test_project_value_that_is_not_stored_is_an_error(tool, model, require
             "public": False,
             "_links": {"status": {"href": None}},
         },
+        fails=True,
     )
     assert len(writes) == 1
     assert "Project #42 was" in text
@@ -429,6 +460,7 @@ async def test_reminder_pause_that_is_not_stored_is_an_error(stored):
         update_my_preferences,
         UpdateMyPreferencesInput(pause_reminders=pause),
         {"pauseReminders": stored},
+        fails=True,
     )
     assert "pauseReminders: asked for" in text
     assert "✅" not in text
@@ -439,6 +471,7 @@ async def test_preference_that_is_not_stored_is_an_error():
         update_my_preferences,
         UpdateMyPreferencesInput(auto_hide_popups=True),
         {"id": None, "autoHidePopups": False},
+        fails=True,
     )
     assert "autoHidePopups: asked for True, stored False" in text
     assert "#None" not in text
@@ -447,7 +480,9 @@ async def test_preference_that_is_not_stored_is_an_error():
 
 
 async def test_empty_preferences_update_is_refused_before_the_write():
-    text, writes = await _run(update_my_preferences, UpdateMyPreferencesInput())
+    text, writes = await _run(
+        update_my_preferences, UpdateMyPreferencesInput(), fails=True
+    )
     assert "No fields provided" in text
     assert writes == []
 
@@ -466,7 +501,12 @@ PROJECT_INPUTS = [
 
 @pytest.mark.parametrize(("tool", "model", "required"), PROJECT_INPUTS)
 async def test_project_parent_is_sent_as_a_project_link(tool, model, required):
-    _, writes = await _run(tool, model(**required, parent_id=7), {"active": True})
+    stored = {"active": True, "name": "p", "identifier": "p"}
+    _, writes = await _run(
+        tool,
+        model(**required, parent_id=7),
+        {**stored, "_links": _links(parent="projects/7")},
+    )
     assert writes[0][2]["_links"]["parent"] == {"href": "/api/v3/projects/7"}
 
 
@@ -475,6 +515,7 @@ async def test_subproject_value_that_is_not_stored_is_an_error():
         add_subproject,
         AddSubprojectInput(parent_id=7, name="p", identifier="p", public=True),
         {"active": True, "name": "p", "identifier": "p", "public": False},
+        fails=True,
     )
     assert len(writes) == 1
     assert "Project #42 was created" in text
@@ -494,6 +535,7 @@ async def test_status_explanation_is_compared_by_its_raw_text(
         tool,
         model(**required, status_explanation="late\n\n *why* "),
         {"name": "p", "identifier": "p", "statusExplanation": explanation},
+        fails=not success,
     )
     assert ("✅" in text) is success
     assert ("statusExplanation: asked for" in text) is not success

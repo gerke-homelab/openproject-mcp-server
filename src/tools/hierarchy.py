@@ -3,15 +3,15 @@
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.utils.formatting import (
-    format_error,
-    format_failure,
     format_page_footer,
     format_success,
     format_work_package_list,
     validate_pagination,
 )
+from src.utils.hal import embedded_resources
 from src.utils.list_details import read_row_details
 from src.utils.list_fields import with_closed_states
+from src.utils.tool_errors import tool_errors
 
 
 @tracked_tool(
@@ -32,7 +32,7 @@ async def set_work_package_parent(child_id: int, parent_id: int) -> str:
     Returns:
         Success message confirming the relationship
     """
-    try:
+    with tool_errors("set parent"):
         client = get_client()
 
         # Update child to set parent
@@ -44,14 +44,11 @@ async def set_work_package_parent(child_id: int, parent_id: int) -> str:
         )
         text += f"**Child**: {result.get('subject', 'Unknown')}\n"
 
-        embedded = result.get("_embedded", {})
+        embedded = embedded_resources(result)
         if "parent" in embedded:
             text += f"**Parent**: {embedded['parent'].get('subject', 'Unknown')}\n"
 
         return text
-
-    except Exception as e:
-        return format_failure("set parent", e)
 
 
 @tracked_tool(
@@ -71,7 +68,7 @@ async def remove_work_package_parent(work_package_id: int) -> str:
     Returns:
         Success message
     """
-    try:
+    with tool_errors("remove parent"):
         client = get_client()
 
         # Update to remove parent (set to null)
@@ -79,9 +76,6 @@ async def remove_work_package_parent(work_package_id: int) -> str:
         await client.update_work_package(work_package_id, data)
 
         return format_success(f"Removed parent from work package #{work_package_id}")
-
-    except Exception as e:
-        return format_failure("remove parent", e)
 
 
 @tracked_tool(
@@ -111,9 +105,8 @@ async def list_work_package_children(
     Returns:
         List of child work packages
     """
-    try:
-        if err := validate_pagination(offset, page_size, details):
-            return err
+    with tool_errors("list children"):
+        validate_pagination(offset, page_size, details)
 
         client = get_client()
 
@@ -144,6 +137,3 @@ async def list_work_package_children(
         text += format_page_footer(offset, page_size, len(children), total)
 
         return text
-
-    except Exception as e:
-        return format_error(f"Failed to list children: {e!s}")

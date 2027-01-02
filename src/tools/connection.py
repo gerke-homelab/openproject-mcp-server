@@ -1,8 +1,10 @@
 """Connection and permission checking tools."""
 
+from fastmcp.exceptions import ToolError
+
 from src.server import get_client
 from src.tool_registry import tracked_tool
-from src.utils.formatting import format_error
+from src.utils.tool_errors import tool_errors
 
 
 @tracked_tool(tags={"read", "system", "system-read", "test_connection"})
@@ -12,7 +14,7 @@ async def test_connection() -> str:
     Returns connection status and instance version information.
     This is useful for validating your API credentials and server connectivity.
     """
-    try:
+    with tool_errors("connect to OpenProject"):
         client = get_client()
         result = await client.test_connection()
 
@@ -22,9 +24,6 @@ async def test_connection() -> str:
 
         return text
 
-    except Exception as e:
-        return format_error(f"Connection failed: {e!s}")
-
 
 @tracked_tool(tags={"read", "system", "system-read", "check_permissions"})
 async def check_permissions() -> str:
@@ -33,12 +32,12 @@ async def check_permissions() -> str:
     Returns information about the authenticated user including their permissions.
     Useful for debugging permission-related issues.
     """
-    try:
+    with tool_errors("check permissions"):
         client = get_client()
         result = await client.check_permissions()
 
         if not result:
-            return "❌ Failed to retrieve permissions information"
+            raise ToolError("OpenProject returned no data about the user")
 
         text = "✅ User Permissions Retrieved\n\n"
         text += f"**Name**: {result.get('name', 'Unknown')}\n"
@@ -48,6 +47,3 @@ async def check_permissions() -> str:
         text += f"**Admin**: {'Yes' if result.get('admin') else 'No'}\n"
 
         return text
-
-    except Exception as e:
-        return format_error(f"Failed to check permissions: {e!s}")

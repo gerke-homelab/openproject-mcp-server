@@ -10,7 +10,9 @@ os.environ.setdefault("OPENPROJECT_API_KEY", "test-key")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from src.tools.connection import check_permissions, test_connection
+from tool_failure import failure
+
+from src.tools import connection
 
 
 async def test_test_connection():
@@ -24,7 +26,7 @@ async def test_test_connection():
             }
         )
         mock_get_client.return_value = mock_client
-        result = await test_connection()
+        result = await connection.test_connection()
         assert "✅" in result, f"Expected ✅ in result, got: {result}"
         assert "API connection successful!" in result, (
             f"Expected success message, got: {result}"
@@ -34,6 +36,14 @@ async def test_test_connection():
         )
         assert "17.5.1" in result, f"Expected version in result, got: {result}"
         print("✅ test_test_connection passed")
+
+
+async def test_permissions_of_no_user_are_an_error():
+    client = AsyncMock()
+    client.check_permissions.return_value = {}
+    with patch("src.tools.connection.get_client", return_value=client):
+        text = await failure(connection.check_permissions())
+    assert text == "OpenProject returned no data about the user"
 
 
 async def test_check_permissions():
@@ -49,7 +59,7 @@ async def test_check_permissions():
             }
         )
         mock_get_client.return_value = mock_client
-        result = await check_permissions()
+        result = await connection.check_permissions()
         assert "✅" in result, f"Expected ✅ in result, got: {result}"
         assert "User Permissions Retrieved" in result, (
             f"Expected permissions header, got: {result}"

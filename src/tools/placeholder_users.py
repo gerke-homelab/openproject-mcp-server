@@ -5,16 +5,17 @@ Placeholder users are non-login stub identities (e.g. "External Consultant",
 but cannot authenticate. They have no email or login — only a name.
 """
 
+from fastmcp.exceptions import ToolError
+
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.utils.background_delete import report_background_delete
 from src.utils.formatting import (
-    format_error,
-    format_failure,
     format_page_footer,
     format_success,
     validate_pagination,
 )
+from src.utils.tool_errors import describe_failure, tool_errors
 
 
 @tracked_tool(
@@ -38,9 +39,8 @@ async def list_placeholder_users(offset: int = 0, page_size: int = 20) -> str:
     Returns:
         List of placeholder users with their IDs and names
     """
-    try:
-        if err := validate_pagination(offset, page_size):
-            return err
+    with tool_errors("list placeholder users"):
+        validate_pagination(offset, page_size)
 
         client = get_client()
         result = await client.get_placeholder_users(offset=offset, page_size=page_size)
@@ -58,9 +58,6 @@ async def list_placeholder_users(offset: int = 0, page_size: int = 20) -> str:
 
         return text
 
-    except Exception as e:
-        return format_error(f"Failed to list placeholder users: {e!s}")
-
 
 @tracked_tool(
     tags={"read", "placeholder-users", "placeholder-users-read", "get_placeholder_user"}
@@ -74,7 +71,7 @@ async def get_placeholder_user(placeholder_id: int) -> str:
     Returns:
         Placeholder user details
     """
-    try:
+    with tool_errors(f"get placeholder user #{placeholder_id}"):
         client = get_client()
         u = await client.get_placeholder_user(placeholder_id)
 
@@ -83,9 +80,6 @@ async def get_placeholder_user(placeholder_id: int) -> str:
         if u.get("createdAt"):
             text += f"**Created**: {u['createdAt']}\n"
         return text
-
-    except Exception as e:
-        return format_error(f"Failed to get placeholder user #{placeholder_id}: {e!s}")
 
 
 @tracked_tool(
@@ -109,16 +103,13 @@ async def create_placeholder_user(name: str) -> str:
     Returns:
         Success message with the new placeholder user ID
     """
-    try:
+    with tool_errors("create placeholder user"):
         client = get_client()
         u = await client.create_placeholder_user(name)
         text = format_success("Placeholder user created.\n\n")
         text += f"**ID**: #{u.get('id', 'N/A')}\n"
         text += f"**Name**: {u.get('name', 'N/A')}\n"
         return text
-
-    except Exception as e:
-        return format_failure("create placeholder user", e)
 
 
 @tracked_tool(
@@ -140,15 +131,12 @@ async def update_placeholder_user(placeholder_id: int, name: str) -> str:
     Returns:
         Success message with the updated name
     """
-    try:
+    with tool_errors(f"update placeholder user #{placeholder_id}"):
         client = get_client()
         u = await client.update_placeholder_user(placeholder_id, name)
         text = format_success(f"Placeholder user #{placeholder_id} updated.\n\n")
         text += f"**Name**: {u.get('name', 'N/A')}\n"
         return text
-
-    except Exception as e:
-        return format_failure(f"update placeholder user #{placeholder_id}", e)
 
 
 @tracked_tool(
@@ -181,7 +169,9 @@ async def delete_placeholder_user(placeholder_id: int) -> str:
 
     except Exception as e:
         if str(e).startswith("API Error 403"):
-            return format_error(
+            raise ToolError(
                 "delete_placeholder_user requires administrator privileges."
-            )
-        return format_failure(f"delete placeholder user #{placeholder_id}", e)
+            ) from e
+        raise ToolError(
+            describe_failure(f"delete placeholder user #{placeholder_id}", e)
+        ) from e

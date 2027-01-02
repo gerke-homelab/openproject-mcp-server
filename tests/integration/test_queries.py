@@ -4,6 +4,7 @@ import uuid
 from unittest.mock import patch
 
 import pytest
+from fastmcp.exceptions import ToolError
 
 from src.client import OpenProjectClient
 from src.tools.queries import create_query, update_query
@@ -56,11 +57,12 @@ async def test_sort_and_columns_are_stored_or_reported(
     name = f"integration-test-sort-{uuid.uuid4().hex}"
     try:
         with patch("src.tools.queries.get_client", return_value=client):
-            refused = await create_query(name, project_id, sort_by="updatedAt-DESC")
-            assert "Nothing was written" in refused
-            replaced = await create_query(name, project_id, sort_by="parent-asc")
-            assert "was created, but" in replaced
-            assert "sortBy: asked for id parent-asc" in replaced
+            with pytest.raises(ToolError, match="Nothing was written"):
+                await create_query(name, project_id, sort_by="updatedAt-DESC")
+            with pytest.raises(
+                ToolError, match=r"was created, but.*sortBy: asked for id parent-asc"
+            ):
+                await create_query(name, project_id, sort_by="parent-asc")
             stored = await create_query(
                 name, project_id, ["id", "due_date"], "updated_at-desc"
             )
@@ -70,8 +72,8 @@ async def test_sort_and_columns_are_stored_or_reported(
                 for q in extract_elements(await client.get_queries(project_id))
                 if q["name"] == name
             )
-            empty = await update_query(query_id, name=name, column_names=[])
-            assert "Nothing was written" in empty
+            with pytest.raises(ToolError, match="Nothing was written"):
+                await update_query(query_id, name=name, column_names=[])
     finally:
         for query in extract_elements(await client.get_queries(project_id)):
             if query["name"] == name:

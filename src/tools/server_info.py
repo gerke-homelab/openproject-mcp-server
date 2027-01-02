@@ -8,7 +8,7 @@ inactive tool, whose schema the client never received.
 
 from src.server import ENABLE_WRITE, mcp, passes_tag_filter, writes_enabled
 from src.tool_registry import all_tools, tracked_tool
-from src.utils.formatting import format_error
+from src.utils.tool_errors import tool_errors
 
 # Resource tags in domain order. Each tool carries exactly one resource tag
 # and is grouped under it; this list controls the display order. A tool with
@@ -137,7 +137,7 @@ async def list_capabilities() -> str:
     the OPENPROJECT_MCP_ENABLE_WRITE, OPENPROJECT_MCP_INCLUDE_TAGS and
     OPENPROJECT_MCP_EXCLUDE_TAGS environment variables. Call describe_tool for full details on any tool.
     """
-    try:
+    with tool_errors("build capability report"):
         registry = all_tools()
         active_names = {t.name for t in await mcp.list_tools()}
 
@@ -188,8 +188,6 @@ async def list_capabilities() -> str:
         lines.append(_CONFIG_EXAMPLES)
 
         return "\n".join(lines)
-    except Exception as e:
-        return format_error(f"Failed to build capability report: {e!s}")
 
 
 @tracked_tool(tags={"read", "system", "system-read", "describe_tool"})
@@ -206,7 +204,7 @@ async def describe_tool(tool_names: list[str]) -> str:
     Args:
         tool_names: Tool names, e.g. ["list_projects", "get_project"]
     """
-    try:
+    with tool_errors("describe tools"):
         registry = all_tools()
         active_names = {t.name for t in await mcp.list_tools()}
 
@@ -231,5 +229,3 @@ async def describe_tool(tool_names: list[str]) -> str:
             )
 
         return "\n\n---\n\n".join(sections)
-    except Exception as e:
-        return format_error(f"Failed to describe tools: {e!s}")

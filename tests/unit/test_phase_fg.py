@@ -11,6 +11,8 @@ sys.path.insert(
     0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 )
 
+from tool_failure import failure
+
 from src.tools.categories import get_category, list_categories
 from src.tools.documents import (
     UpdateDocumentInput,
@@ -169,11 +171,13 @@ async def test_create_file_links_no_storage():
         c = AsyncMock()
         c.create_file_links = AsyncMock(side_effect=Exception("API Error 404"))
         m.return_value = c
-        result = await create_file_links(
-            CreateFileLinksInput(
-                work_package_id=42,
-                storage_id=1,
-                files=[{"name": "doc.pdf", "originId": "abc123"}],
+        result = await failure(
+            create_file_links(
+                CreateFileLinksInput(
+                    work_package_id=42,
+                    storage_id=1,
+                    files=[{"name": "doc.pdf", "originId": "abc123"}],
+                )
             )
         )
         assert "not found" in result.lower() or "storage" in result.lower()

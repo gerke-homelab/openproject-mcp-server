@@ -341,8 +341,7 @@ async def test_a_write_after_the_token_expired_is_sent_once(server):
         assert await whoami(client) == "alice"
         refreshes = server.idp.count("refresh_token", "alice")
         await asyncio.sleep(5.5)
-        text = await ask(client, "add_watcher", {"work_package_id": 77, "user_id": 1})
-    assert "❌" not in text
+        await ask(client, "add_watcher", {"work_package_id": 77, "user_id": 1})
     assert server.idp.count("refresh_token", "alice") > refreshes
     assert server.openproject.requests.count(watchers) == 1
 
@@ -350,7 +349,9 @@ async def test_a_write_after_the_token_expired_is_sent_once(server):
 async def test_a_write_that_openproject_refuses_with_401_is_sent_once(server):
     watchers = ("POST", "/api/v3/work_packages/78/watchers")
     async with server.client(Login(server, "carol")) as client:
-        text = await ask(client, "add_watcher", {"work_package_id": 78, "user_id": 1})
+        text = await ask(
+            client, "add_watcher", {"work_package_id": 78, "user_id": 1}, fails=True
+        )
     assert "401" in text
     assert "Log in again" in text
     assert server.openproject.requests.count(watchers) == 1
@@ -421,7 +422,7 @@ def test_a_github_token_is_refused_when_github_access_is_not_configured(servers)
 @pytest.mark.parametrize("tool", ["check_permissions", "test_connection"])
 async def test_a_user_whom_openproject_does_not_know_is_told_to_log_in(server, tool):
     async with server.client(Login(server, "carol")) as client:
-        text = await ask(client, tool)
+        text = await ask(client, tool, fails=True)
     assert "401" in text
     assert "Log in again" in text
     assert "API key" not in text
@@ -429,7 +430,7 @@ async def test_a_user_whom_openproject_does_not_know_is_told_to_log_in(server, t
 
 async def test_a_user_whom_the_provider_refuses_is_told_to_log_in(server):
     async with server.client(Login(server, "denied")) as client:
-        text = await ask(client, "check_permissions")
+        text = await ask(client, "check_permissions", fails=True)
     assert "refused your login" in text
     assert "Log in again" in text
 
@@ -437,10 +438,10 @@ async def test_a_user_whom_the_provider_refuses_is_told_to_log_in(server):
 async def test_a_wrong_provider_setup_is_not_blamed_on_the_user(server):
     async with server.client(Login(server, "alice")) as client:
         server.idp.refuse_exchange = "invalid_target"
-        refused = await ask(client, "check_permissions")
+        refused = await ask(client, "check_permissions", fails=True)
         server.idp.refuse_exchange = None
         server.idp.granted_api_scope = ""
-        unscoped = await ask(client, "check_permissions")
+        unscoped = await ask(client, "check_permissions", fails=True)
     for text in (refused, unscoped):
         assert "administrator" in text
         assert "Log in again" not in text
@@ -458,7 +459,7 @@ async def test_an_exchange_without_a_scope_grants_what_was_requested(server):
 async def test_a_temporary_error_of_the_exchange_is_retryable(server, error):
     async with server.client(Login(server, "alice")) as client:
         server.idp.refuse_exchange = error
-        text = await ask(client, "check_permissions")
+        text = await ask(client, "check_permissions", fails=True)
     assert "Try again later" in text
     assert "administrator" not in text
 
@@ -615,7 +616,7 @@ async def test_the_log_contains_no_token_code_or_secret_even_at_debug(server):
     async with server.client(login) as client:
         await whoami(client)
         server.idp.refuse_exchange = "invalid_grant"
-        await whoami(client)
+        await ask(client, "check_permissions", fails=True)
     tokens = await login.token_storage_adapter.get_tokens()
     secrets = {
         *server.idp.secrets,

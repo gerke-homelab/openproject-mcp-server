@@ -11,6 +11,7 @@ os.environ.setdefault("OPENPROJECT_API_KEY", "test-key")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from live_shapes import work_package
+from tool_failure import failure
 
 from src.tools.hierarchy import (
     list_work_package_children,
@@ -93,6 +94,6 @@ async def test_list_work_package_children_rejects_non_multiple_offset():
     with patch("src.tools.hierarchy.get_client") as mock_get_client:
         mock_client = AsyncMock()
         mock_get_client.return_value = mock_client
-        result = await list_work_package_children(42, offset=1, page_size=20)
+        result = await failure(list_work_package_children(42, offset=1, page_size=20))
         assert "multiple of page_size" in result
         mock_client.list_work_package_children.assert_not_called()

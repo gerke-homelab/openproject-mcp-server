@@ -2,19 +2,19 @@
 
 import json
 
+from fastmcp.exceptions import ToolError
 from pydantic import Field
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
 from src.utils.formatting import (
-    format_error,
-    format_failure,
     format_news_detail,
     format_news_list,
     format_success,
     validate_pagination,
 )
+from src.utils.tool_errors import tool_errors
 
 # ============================================================
 # Pydantic Models for Input Validation
@@ -71,9 +71,8 @@ async def list_news(
             "page_size": 10
         }
     """
-    try:
-        if err := validate_pagination(offset, page_size):
-            return err
+    with tool_errors("list news"):
+        validate_pagination(offset, page_size)
 
         client = get_client()
 
@@ -107,9 +106,6 @@ async def list_news(
 
         return formatted
 
-    except Exception as e:
-        return format_error(f"Failed to list news: {e!s}")
-
 
 @tracked_tool(tags={"write", "news", "news-write", "create_news"})
 async def create_news(input: CreateNewsInput) -> str:
@@ -135,7 +131,7 @@ async def create_news(input: CreateNewsInput) -> str:
             "description": "# Weekly Report\\n\\nThe weekly report for week 50 has been completed.\\n\\n**Highlights:**\\n- Feature X completed\\n- Bug fixes deployed"
         }
     """
-    try:
+    with tool_errors("create news"):
         client = get_client()
 
         # Prepare data for API
@@ -160,9 +156,6 @@ async def create_news(input: CreateNewsInput) -> str:
 
         return result
 
-    except Exception as e:
-        return format_failure("create news", e)
-
 
 @tracked_tool(tags={"read", "news", "news-read", "get_news"})
 async def get_news(news_id: int) -> str:
@@ -180,7 +173,7 @@ async def get_news(news_id: int) -> str:
             "news_id": 5
         }
     """
-    try:
+    with tool_errors("get news entry"):
         client = get_client()
 
         # Fetch news entry
@@ -188,9 +181,6 @@ async def get_news(news_id: int) -> str:
 
         # Format and return
         return format_news_detail(news)
-
-    except Exception as e:
-        return format_error(f"Failed to get news entry: {e!s}")
 
 
 @tracked_tool(tags={"write", "news", "news-write", "update_news"})
@@ -216,7 +206,7 @@ async def update_news(input: UpdateNewsInput) -> str:
             "description": "# Updated Weekly Report\\n\\nThe report has been updated with new information."
         }
     """
-    try:
+    with tool_errors("update news"):
         client = get_client()
 
         # Build update data (only include provided fields)
@@ -229,7 +219,7 @@ async def update_news(input: UpdateNewsInput) -> str:
             data["description"] = input.description
 
         if not data:
-            return format_error(
+            raise ToolError(
                 "No fields provided to update. Please provide at least one field (title, summary, or description)."
             )
 
@@ -243,9 +233,6 @@ async def update_news(input: UpdateNewsInput) -> str:
             result += f"\n**Summary**: {news.get('summary', '')[:100]}..."
 
         return result
-
-    except Exception as e:
-        return format_failure("update news", e)
 
 
 @tracked_tool(tags={"write", "news", "news-write", "delete_news"})
@@ -261,7 +248,7 @@ async def delete_news(news_id: int) -> str:
         news_id: ID of the news entry to delete
 
     Returns:
-        Success or error message
+        Success message
 
     Example:
         To delete news entry #5:
@@ -269,13 +256,10 @@ async def delete_news(news_id: int) -> str:
             "news_id": 5
         }
     """
-    try:
+    with tool_errors("delete news"):
         client = get_client()
 
         # Delete news
         await client.delete_news(news_id)
 
         return format_success(f"News entry #{news_id} has been permanently deleted.")
-
-    except Exception as e:
-        return format_failure("delete news", e)

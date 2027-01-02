@@ -10,8 +10,11 @@ os.environ.setdefault("OPENPROJECT_API_KEY", "test-key")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import pytest
 from live_shapes import collection, paged_server, time_entry
+from tool_failure import failure
 
+from src.client import OpenProjectAPIError, OpenProjectError
 from src.tools.time_entries import (
     CreateTimeEntryInput,
     UpdateTimeEntryInput,
@@ -120,6 +123,32 @@ async def test_list_time_entry_activities_with_results():
         assert "Development" in result, f"Expected Development in result, got: {result}"
         assert "✅" in result, f"Expected success emoji, got: {result}"
         print("✅ test_list_time_entry_activities_with_results passed")
+
+
+async def test_standard_activities_are_given_if_the_list_does_not_exist():
+    client = AsyncMock()
+    client.get_time_entry_activities.side_effect = OpenProjectAPIError(
+        "API Error 404: Not found", "", 404
+    )
+    with patch("src.tools.time_entries.get_client", return_value=client):
+        text = await list_time_entry_activities()
+    assert "These are the IDs of a standard installation" in text
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        OpenProjectAPIError("API Error 403: no permission", "", 403),
+        OpenProjectError("API Error 500: request 404"),
+        OpenProjectError("no connection"),
+    ],
+)
+async def test_standard_activities_do_not_hide_an_error(error):
+    client = AsyncMock()
+    client.get_time_entry_activities.side_effect = error
+    with patch("src.tools.time_entries.get_client", return_value=client):
+        text = await failure(list_time_entry_activities())
+    assert text == f"Failed to list time entry activities: {error}"
 
 
 async def test_list_time_entry_activities_empty_fallback():

@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastmcp import Client
+from tool_failure import failure
 
 from src import server
 from src.utils import dates
@@ -122,9 +123,8 @@ def test_none_means_no_filter():
 @pytest.mark.parametrize(("tool", "param", "field"), TOOL_PARAMS)
 @pytest.mark.parametrize("value", [[4, 7], "4,7", "[4,7]"])
 async def test_tool_sends_the_ids_it_received(op_client, tool, param, field, value):
-    result = await _call(tool, {param: value})
+    await _call(tool, {param: value})
 
-    assert "❌" not in result
     assert {field: {"operator": "=", "values": ["4", "7"]}} in _sent_filters(op_client)
 
 
@@ -140,7 +140,7 @@ async def test_tool_accepts_one_integer(op_client, tool, param, field):
 async def test_tool_refuses_unusable_ids_before_any_request(
     op_client, tool, param, field, value
 ):
-    result = await _call(tool, {param: value})
+    result = await failure(_call(tool, {param: value}))
 
     assert f"{param} must be a list of integers" in result
     assert f"Got: {json.dumps(value)}." in result

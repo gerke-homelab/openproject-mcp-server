@@ -7,13 +7,13 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, ClassVar, Self
 
+from fastmcp.exceptions import ToolError
 from pydantic import Field, GetJsonSchemaHandler, model_validator
 from pydantic.json_schema import JsonSchemaValue
 from pydantic_core import CoreSchema
 
 from src.client import (
     OpenProjectClient,
-    UnconfirmedWriteError,
     ValueNotStoredError,
 )
 from src.server import allows_tool, get_client
@@ -27,8 +27,6 @@ from src.utils.formatting import (
     change_texts,
     comment_text,
     due_date_of,
-    format_error,
-    format_failure,
     format_incomplete,
     format_page_footer,
     format_success,
@@ -40,6 +38,7 @@ from src.utils.hal import activity_author, embedded_resources, resolve_user_name
 from src.utils.id_filters import IdList, id_filter
 from src.utils.list_details import read_row_details
 from src.utils.list_fields import with_closed_states
+from src.utils.tool_errors import describe_failure, tool_errors, wrote_nothing
 
 logger = logging.getLogger(__name__)
 
@@ -285,7 +284,7 @@ async def list_work_packages(
             "overdue_only": true
         }
     """
-    try:
+    with tool_errors("list work packages"):
         client = get_client()
 
         # Build filters list
@@ -383,7 +382,7 @@ async def list_work_packages(
         if percentage_done_min is not None and percentage_done_max is not None:
             # Range filter
             if percentage_done_min > percentage_done_max:
-                return format_error(
+                raise ToolError(
                     "percentage_done_min cannot be greater than percentage_done_max"
                 )
             # Use two filters: >= min AND <= max
@@ -406,7 +405,7 @@ async def list_work_packages(
         elif percentage_done_min is not None:
             # Minimum only
             if percentage_done_min < 0 or percentage_done_min > 100:
-                return format_error("percentage_done_min must be between 0 and 100")
+                raise ToolError("percentage_done_min must be between 0 and 100")
             filters_list.append(
                 {
                     "percentageDone": {
@@ -418,7 +417,7 @@ async def list_work_packages(
         elif percentage_done_max is not None:
             # Maximum only
             if percentage_done_max < 0 or percentage_done_max > 100:
-                return format_error("percentage_done_max must be between 0 and 100")
+                raise ToolError("percentage_done_max must be between 0 and 100")
             filters_list.append(
                 {
                     "percentageDone": {
@@ -448,8 +447,7 @@ async def list_work_packages(
         filters = json.dumps(filters_list) if filters_list else None
 
         # Validate pagination parameters
-        if err := validate_pagination(offset, page_size, details):
-            return err
+        validate_pagination(offset, page_size, details)
 
         result, closed = await with_closed_states(
             client,
@@ -476,9 +474,6 @@ async def list_work_packages(
         text += format_page_footer(offset, page_size, len(work_packages), total)
 
         return text
-
-    except Exception as e:
-        return format_error(f"Failed to list work packages: {e!s}")
 
 
 _EXTRA_SEARCH_SECONDS = 10
@@ -591,19 +586,18 @@ async def search_work_packages(
             "query": "123"
         }
     """
-    try:
+    with tool_errors("search work packages"):
         client = get_client()
 
         # Validate input
         if not query or not query.strip():
-            return format_error("Search query cannot be empty")
+            raise ToolError("Search query cannot be empty")
 
         query = query.strip()
         filters = _search_filters(query, active_only, full_text)
 
         # Validate pagination parameters
-        if err := validate_pagination(offset, page_size):
-            return err
+        validate_pagination(offset, page_size)
 
         result, closed = await with_closed_states(
             client,
@@ -638,9 +632,6 @@ async def search_work_packages(
 
         return text
 
-    except Exception as e:
-        return format_error(f"Failed to search work packages: {e!s}")
-
 
 async def _complete_create(
     client: OpenProjectClient,
@@ -654,14 +645,13 @@ async def _complete_create(
 
     added = await _add_relations(client, result, relations)
     if not_stored:
-        failure = format_failure("create work package", not_stored)
-        return f"{failure}\n\n{added.text}".rstrip()
+        raise ToolError(f"{not_stored}\n\n{added.text}".rstrip())
 
     if added.is_complete:
         text = format_success(f"Work package #{wp_id} created successfully!\n\n")
     else:
         text = (
-            f"⚠️ Work package #{wp_id} was created. Do not repeat "
+            f"Work package #{wp_id} was created. Do not repeat "
             f"create_work_package; complete only the steps marked ❌.\n\n"
         )
     text += f"**Subject**: {wp_subject}\n"
@@ -685,7 +675,10 @@ async def _complete_create(
     if due_date := due_date_of(added.work_package):
         text += f"**Due Date**: {due_date}\n"
 
-    return text + added.text
+    text += added.text
+    if not added.is_complete:
+        raise ToolError(text)
+    return text
 
 
 @tracked_tool(
@@ -760,19 +753,24 @@ async def create_work_package(input: CreateWorkPackageInput) -> str:
             return await _complete_create(
                 client, result, input.relations or [], not_stored
             )
+        except ToolError:
+            raise
         except Exception as e:
-            return (
-                f"⚠️ Work package #{result['id']} was created. Do not repeat "
+            logger.error("Could not read an answer after a create", exc_info=e)
+            raise ToolError(
+                f"Work package #{result['id']} was created. Do not repeat "
                 f"create_work_package. A later answer from OpenProject was not "
-                f"readable ({type(e).__name__}: {e}). Check the work package and its "
+                f"readable ({type(e).__name__}). Check the work package and its "
                 f"relations with get_work_package, then add only what is missing."
-            )
+            ) from e
 
+    except ToolError:
+        raise
     except Exception as e:
-        text = format_failure("create work package", e)
+        text = describe_failure("create work package", e)
         if input.relations:
             text += "\n\nNo relation was created."
-        return text
+        raise ToolError(text) from e
 
 
 def _comment_call(work_package_id: int, comment: str) -> str:
@@ -825,7 +823,7 @@ async def update_work_package(input: UpdateWorkPackageInput) -> str:
 
         if not data:
             hint = ". For a comment alone, use add_work_package_comment"
-            return format_error(
+            raise ToolError(
                 f"No fields provided to update{hint if input.comment else ''}"
             )
 
@@ -853,38 +851,42 @@ async def update_work_package(input: UpdateWorkPackageInput) -> str:
         if result.get("percentageDone") is not None:
             details += f"**Progress**: {result['percentageDone']}%\n"
 
-        comment_line = ""
         text = format_success(f"Work package #{wp_id} updated successfully!\n\n")
         if input.comment:
             try:
                 activity = await client.add_work_package_comment(
                     input.work_package_id, input.comment
                 )
-                comment_line = f"**Comment**: added (activity #{activity.get('id')})\n"
-            except ValueNotStoredError as e:
-                comment_line = f"{format_failure('add comment', e)}\n"
+                details += f"**Comment**: added (activity #{activity.get('id')})\n"
             except Exception as e:
-                text = (
-                    f"⚠️ Work package #{wp_id} was updated. Do not repeat "
-                    f"update_work_package; complete only the step marked ❌.\n\n"
-                )
-                comment_line = (
-                    f"{format_failure('add comment', e)}\n"
-                    "If it is missing, "
-                    f"{_comment_call(input.work_package_id, input.comment)}"
-                )
-        return text + details + comment_line
+                repair = f"❌ {describe_failure('add comment', e)}\n"
+                if isinstance(e, ValueNotStoredError):
+                    repair += (
+                        "To correct it, call update_activity with "
+                        f"activity_id={e.resource.get('id')}"
+                    )
+                else:
+                    call = _comment_call(input.work_package_id, input.comment)
+                    repair += f"If it is missing, {call}"
+                raise ToolError(
+                    f"Work package #{wp_id} was updated. Do not repeat "
+                    "update_work_package; only the step marked ❌ is open.\n\n"
+                    f"{details}{repair}"
+                ) from e
+        return text + details
 
+    except ToolError:
+        raise
     except Exception as e:
-        text = format_failure("update work package", e)
+        text = describe_failure("update work package", e)
         if input.comment:
             text += "\n\nThe comment was not added. "
-            if isinstance(e, (ValueNotStoredError, UnconfirmedWriteError)):
+            if wrote_nothing(e):
+                text += "Repeat the update together with the comment."
+            else:
                 call = _comment_call(input.work_package_id, input.comment)
                 text += f"If you do not repeat the update, {call}"
-            else:
-                text += "Repeat the update together with the comment."
-        return text
+        raise ToolError(text) from e
 
 
 @tracked_tool(
@@ -897,9 +899,9 @@ async def delete_work_package(work_package_id: int) -> str:
         work_package_id: ID of the work package to delete
 
     Returns:
-        Success or error message
+        Success message
     """
-    try:
+    with tool_errors("delete work package"):
         client = get_client()
 
         success = await client.delete_work_package(work_package_id)
@@ -909,10 +911,7 @@ async def delete_work_package(work_package_id: int) -> str:
                 f"Work package #{work_package_id} deleted successfully"
             )
         else:
-            return format_error(f"Failed to delete work package #{work_package_id}")
-
-    except Exception as e:
-        return format_failure("delete work package", e)
+            raise ToolError(f"Failed to delete work package #{work_package_id}")
 
 
 @tracked_tool(tags={"read", "types", "types-read", "list_types"})
@@ -925,7 +924,7 @@ async def list_types(project_id: int | None = None) -> str:
     Returns:
         List of work package types with IDs
     """
-    try:
+    with tool_errors("list work package types"):
         client = get_client()
 
         result = await client.get_types(project_id)
@@ -944,9 +943,6 @@ async def list_types(project_id: int | None = None) -> str:
 
         return text
 
-    except Exception as e:
-        return format_error(f"Failed to list work package types: {e!s}")
-
 
 @tracked_tool(tags={"read", "statuses", "statuses-read", "list_statuses"})
 async def list_statuses() -> str:
@@ -955,7 +951,7 @@ async def list_statuses() -> str:
     Returns:
         List of work package statuses with IDs and properties
     """
-    try:
+    with tool_errors("list work package statuses"):
         client = get_client()
 
         result = await client.get_statuses()
@@ -975,9 +971,6 @@ async def list_statuses() -> str:
 
         return text
 
-    except Exception as e:
-        return format_error(f"Failed to list work package statuses: {e!s}")
-
 
 @tracked_tool(tags={"read", "priorities", "priorities-read", "list_priorities"})
 async def list_priorities() -> str:
@@ -986,7 +979,7 @@ async def list_priorities() -> str:
     Returns:
         List of work package priorities with IDs
     """
-    try:
+    with tool_errors("list work package priorities"):
         client = get_client()
 
         result = await client.get_priorities()
@@ -1005,9 +998,6 @@ async def list_priorities() -> str:
                 text += "  ✓ Active\n"
 
         return text
-
-    except Exception as e:
-        return format_error(f"Failed to list work package priorities: {e!s}")
 
 
 @tracked_tool(
@@ -1038,7 +1028,7 @@ async def assign_work_package(work_package_id: int, assignee_id: int) -> str:
             "assignee_id": 7
         }
     """
-    try:
+    with tool_errors("assign work package"):
         client = get_client()
 
         # Update work package with new assignee
@@ -1052,7 +1042,7 @@ async def assign_work_package(work_package_id: int, assignee_id: int) -> str:
         text = format_success(f"Work package #{wp_id} assigned successfully!\n\n")
         text += f"**Subject**: {wp_subject}\n"
 
-        embedded = result.get("_embedded", {})
+        embedded = embedded_resources(result)
         if "assignee" in embedded:
             assignee_name = embedded["assignee"].get("name", "Unknown")
             text += f"**Assigned to**: {assignee_name}\n"
@@ -1068,9 +1058,6 @@ async def assign_work_package(work_package_id: int, assignee_id: int) -> str:
             text += f"**Due Date**: {due_date}\n"
 
         return text
-
-    except Exception as e:
-        return format_failure("assign work package", e)
 
 
 @tracked_tool(
@@ -1092,7 +1079,7 @@ async def unassign_work_package(work_package_id: int) -> str:
     Returns:
         Success message confirming the work package is now unassigned
     """
-    try:
+    with tool_errors("unassign work package"):
         client = get_client()
 
         result = await client.update_work_package(
@@ -1106,16 +1093,13 @@ async def unassign_work_package(work_package_id: int) -> str:
         text += f"**Subject**: {wp_subject}\n"
         text += "**Assigned to**: Unassigned\n"
 
-        embedded = result.get("_embedded", {})
+        embedded = embedded_resources(result)
         if "type" in embedded:
             text += f"**Type**: {embedded['type'].get('name', 'Unknown')}\n"
         if "status" in embedded:
             text += f"**Status**: {embedded['status'].get('name', 'Unknown')}\n"
 
         return text
-
-    except Exception as e:
-        return format_failure("unassign work package", e)
 
 
 @tracked_tool(
@@ -1142,7 +1126,7 @@ async def add_work_package_comment(
             "internal": false
         }
     """
-    try:
+    with tool_errors("add comment"):
         client = get_client()
 
         result = await client.add_work_package_comment(
@@ -1154,9 +1138,6 @@ async def add_work_package_comment(
             f"Comment added to work package #{work_package_id}: "
             f"activity #{result.get('id')}, {visibility}, text stored as sent."
         )
-
-    except Exception as e:
-        return format_failure("add comment", e)
 
 
 @tracked_tool(
@@ -1174,7 +1155,7 @@ async def list_work_package_activities(work_package_id: int) -> str:
     Returns:
         Formatted list of activities with details
     """
-    try:
+    with tool_errors("list activities"):
         client = get_client()
 
         result = await client.get_work_package_activities(work_package_id)
@@ -1228,9 +1209,6 @@ async def list_work_package_activities(work_package_id: int) -> str:
 
         return text
 
-    except Exception as e:
-        return format_error(f"Failed to list activities: {e!s}")
-
 
 async def _optional(
     request: Callable[..., Awaitable[dict[str, Any]]], *args: Any
@@ -1270,7 +1248,7 @@ async def get_work_package(work_package_id: int, all_comments: bool = False) -> 
     Returns:
         Full detail formatted as markdown
     """
-    try:
+    with tool_errors(f"get work package #{work_package_id}"):
         client = get_client()
 
         async with started(
@@ -1307,9 +1285,6 @@ async def get_work_package(work_package_id: int, all_comments: bool = False) -> 
             relations_note,
             all_comments,
         )
-
-    except Exception as e:
-        return format_error(f"Failed to get work package #{work_package_id}: {e!s}")
 
 
 # ============================================================================
@@ -1367,7 +1342,7 @@ async def list_overdue_work_packages(
             "priority_ids": [3]
         }
     """
-    try:
+    with tool_errors("list overdue work packages"):
         client = get_client()
         current_day = dates.today()
 
@@ -1392,7 +1367,7 @@ async def list_overdue_work_packages(
 
         # Validate page_size
         if page_size < 1 or page_size > 100:
-            return format_error("page_size must be between 1 and 100")
+            raise ToolError("page_size must be between 1 and 100")
 
         result = await client.get_work_packages(
             project_id=project_id,
@@ -1428,9 +1403,6 @@ async def list_overdue_work_packages(
 
         return text
 
-    except Exception as e:
-        return format_error(f"Failed to list overdue work packages: {e!s}")
-
 
 @tracked_tool(
     tags={"read", "work-packages", "work-packages-read", "list_work_packages_due_soon"}
@@ -1461,14 +1433,14 @@ async def list_work_packages_due_soon(
             "assignee_id": 5
         }
     """
-    try:
+    with tool_errors("list work packages due soon"):
         client = get_client()
 
         # Validate days parameter
         if days < 1:
-            return format_error("days must be at least 1")
+            raise ToolError("days must be at least 1")
         if days > 365:
-            return format_error("days cannot exceed 365")
+            raise ToolError("days cannot exceed 365")
 
         # Calculate date range
         current_day = dates.today()
@@ -1499,7 +1471,7 @@ async def list_work_packages_due_soon(
 
         # Validate page_size
         if page_size < 1 or page_size > 100:
-            return format_error("page_size must be between 1 and 100")
+            raise ToolError("page_size must be between 1 and 100")
 
         result = await client.get_work_packages(
             project_id=project_id,
@@ -1534,9 +1506,6 @@ async def list_work_packages_due_soon(
         text += format_incomplete(result)
 
         return text
-
-    except Exception as e:
-        return format_error(f"Failed to list work packages due soon: {e!s}")
 
 
 @tracked_tool(
@@ -1574,7 +1543,7 @@ async def list_unassigned_work_packages(
             "type_ids": [1]
         }
     """
-    try:
+    with tool_errors("list unassigned work packages"):
         client = get_client()
 
         # Build filters list
@@ -1598,7 +1567,7 @@ async def list_unassigned_work_packages(
 
         # Validate page_size
         if page_size < 1 or page_size > 100:
-            return format_error("page_size must be between 1 and 100")
+            raise ToolError("page_size must be between 1 and 100")
 
         result, closed = await with_closed_states(
             client,
@@ -1627,9 +1596,6 @@ async def list_unassigned_work_packages(
             )
 
         return text
-
-    except Exception as e:
-        return format_error(f"Failed to list unassigned work packages: {e!s}")
 
 
 @tracked_tool(
@@ -1668,14 +1634,14 @@ async def list_work_packages_created_recently(
             "type_ids": [1]
         }
     """
-    try:
+    with tool_errors("list recently created work packages"):
         client = get_client()
 
         # Validate days parameter
         if days < 1:
-            return format_error("days must be at least 1")
+            raise ToolError("days must be at least 1")
         if days > 365:
-            return format_error("days cannot exceed 365")
+            raise ToolError("days cannot exceed 365")
 
         since = (dates.now() - timedelta(days=days)).astimezone(UTC)
         filters_list: list[dict[str, Any]] = [
@@ -1705,7 +1671,7 @@ async def list_work_packages_created_recently(
 
         # Validate page_size
         if page_size < 1 or page_size > 100:
-            return format_error("page_size must be between 1 and 100")
+            raise ToolError("page_size must be between 1 and 100")
 
         result, closed = await with_closed_states(
             client,
@@ -1733,9 +1699,6 @@ async def list_work_packages_created_recently(
             text += f"\n📄 Showing first {page_size} of {total} total\n"
 
         return text
-
-    except Exception as e:
-        return format_error(f"Failed to list recently created work packages: {e!s}")
 
 
 @tracked_tool(
@@ -1772,7 +1735,7 @@ async def list_high_priority_work_packages(
             "type_ids": [1]
         }
     """
-    try:
+    with tool_errors("list high priority work packages"):
         client = get_client()
 
         filters_list = id_filter("type", "type_ids", type_ids)
@@ -1791,12 +1754,12 @@ async def list_high_priority_work_packages(
 
         # Validate page_size
         if page_size < 1 or page_size > 100:
-            return format_error("page_size must be between 1 and 100")
+            raise ToolError("page_size must be between 1 and 100")
 
         priorities = await client.get_priorities()
         high = _priorities_above_default(priorities["_embedded"]["elements"])
         if not high:
-            return format_error(
+            raise ToolError(
                 "No active priority ranks above the default one. Use "
                 "list_work_packages with priority_ids (see list_priorities)."
             )
@@ -1832,9 +1795,6 @@ async def list_high_priority_work_packages(
             text += f"\n📄 Showing first {page_size} of {total} total\n"
 
         return text
-
-    except Exception as e:
-        return format_error(f"Failed to list high priority work packages: {e!s}")
 
 
 @tracked_tool(
@@ -1874,12 +1834,12 @@ async def list_work_packages_nearly_complete(
             "min_percentage": 90
         }
     """
-    try:
+    with tool_errors("list nearly complete work packages"):
         client = get_client()
 
         # Validate min_percentage
         if min_percentage < 1 or min_percentage > 99:
-            return format_error("min_percentage must be between 1 and 99")
+            raise ToolError("min_percentage must be between 1 and 99")
 
         # Build filters
         filters_list: list[dict[str, Any]] = [
@@ -1903,7 +1863,7 @@ async def list_work_packages_nearly_complete(
 
         # Validate page_size
         if page_size < 1 or page_size > 100:
-            return format_error("page_size must be between 1 and 100")
+            raise ToolError("page_size must be between 1 and 100")
 
         result, closed = await with_closed_states(
             client,
@@ -1940,6 +1900,3 @@ async def list_work_packages_nearly_complete(
             text += f"\n📄 Showing first {page_size} of {total} total\n"
 
         return text
-
-    except Exception as e:
-        return format_error(f"Failed to list nearly complete work packages: {e!s}")

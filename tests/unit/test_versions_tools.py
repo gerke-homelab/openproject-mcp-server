@@ -11,7 +11,9 @@ os.environ.setdefault("OPENPROJECT_API_KEY", "test-key")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from live_shapes import link
+from tool_failure import failure
 
+from src.client import OpenProjectError
 from src.tools.versions import (
     CreateVersionInput,
     UpdateVersionInput,
@@ -100,9 +102,13 @@ async def test_update_version():
 async def test_update_version_error():
     with patch("src.tools.versions.get_client") as mock_get_client:
         mock_client = AsyncMock()
-        mock_client.update_version = AsyncMock(side_effect=Exception("Not found"))
+        mock_client.update_version = AsyncMock(
+            side_effect=OpenProjectError("Not found")
+        )
         mock_get_client.return_value = mock_client
-        result = await update_version(UpdateVersionInput(version_id=99, name="x"))
+        result = await failure(
+            update_version(UpdateVersionInput(version_id=99, name="x"))
+        )
         assert "Failed" in result
         assert "Not found" in result
 
@@ -122,9 +128,9 @@ async def test_delete_version_error():
     with patch("src.tools.versions.get_client") as mock_get_client:
         mock_client = AsyncMock()
         mock_client.delete_version = AsyncMock(
-            side_effect=Exception("Work packages are assigned to this version")
+            side_effect=OpenProjectError("Work packages are assigned to this version")
         )
         mock_get_client.return_value = mock_client
-        result = await delete_version(8)
+        result = await failure(delete_version(8))
         assert "Failed" in result
         assert "Work packages are assigned" in result

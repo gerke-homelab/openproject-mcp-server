@@ -3,9 +3,11 @@
 import re
 from typing import Any
 
+from fastmcp.exceptions import ToolError
+
 from src.server import get_client
 from src.tool_registry import tracked_tool
-from src.utils.formatting import format_error, format_failure
+from src.utils.tool_errors import tool_errors
 
 
 def _build_query_links(
@@ -76,7 +78,7 @@ async def list_queries(
     Returns:
         List of queries with IDs, names, and public/private status
     """
-    try:
+    with tool_errors("list queries"):
         client = get_client()
         result = await client.get_queries(project_id=project_id)
         queries = result.get("_embedded", {}).get("elements", [])
@@ -88,8 +90,6 @@ async def list_queries(
             starred = " ⭐" if q.get("starred") else ""
             text += f"- **{q.get('name', 'Unnamed')}** (ID: {q.get('id', 'N/A')}) — {public}{starred}\n"
         return text
-    except Exception as e:
-        return format_error(f"Failed to list queries: {e!s}")
 
 
 @tracked_tool(tags={"read", "queries", "queries-read", "get_query"})
@@ -102,7 +102,7 @@ async def get_query(query_id: int) -> str:
     Returns:
         Query details including name, filters, columns, and sort order
     """
-    try:
+    with tool_errors("get query"):
         client = get_client()
         q = await client.get_query(query_id)
         text = f"✅ **Query #{q.get('id')}: {q.get('name', 'Unnamed')}**\n\n"
@@ -138,8 +138,6 @@ async def get_query(query_id: int) -> str:
                 )
                 text += f"  - {fname}: {op}\n"
         return text
-    except Exception as e:
-        return format_error(f"Failed to get query: {e!s}")
 
 
 @tracked_tool(tags={"read", "queries", "queries-read", "get_default_query"})
@@ -152,7 +150,7 @@ async def get_default_query(project_id: int | None = None) -> str:
     Returns:
         Default query details
     """
-    try:
+    with tool_errors("get default query"):
         client = get_client()
         q = await client.get_default_query(project_id=project_id)
         text = f"✅ **Default query: {q.get('name', 'Default')}**\n\n"
@@ -164,8 +162,6 @@ async def get_default_query(project_id: int | None = None) -> str:
             ]
             text += f"**Columns**: {', '.join(col_names)}\n"
         return text
-    except Exception as e:
-        return format_error(f"Failed to get default query: {e!s}")
 
 
 @tracked_tool(tags={"write", "queries", "queries-write", "create_query"})
@@ -199,7 +195,7 @@ async def create_query(
             "public": false
         }
     """
-    try:
+    with tool_errors("create query"):
         client = get_client()
         payload = _build_query_payload(
             name=name,
@@ -219,8 +215,6 @@ async def create_query(
         if sort_by:
             text += f"**Sort**: {sort_by}\n"
         return text
-    except Exception as e:
-        return format_failure("create query", e)
 
 
 @tracked_tool(tags={"write", "queries", "queries-write", "update_query"})
@@ -246,7 +240,7 @@ async def update_query(
     Returns:
         Success message with updated query name
     """
-    try:
+    with tool_errors("update query"):
         client = get_client()
         data: dict[str, Any] = {}
         if name is not None:
@@ -257,11 +251,9 @@ async def update_query(
         if links:
             data["_links"] = links
         if not data:
-            return format_error("No fields provided to update.")
+            raise ToolError("No fields provided to update.")
         q = await client.update_query(query_id, data)
         return f"✅ Query #{query_id} updated: '{q.get('name', query_id)}'\n"
-    except Exception as e:
-        return format_failure("update query", e)
 
 
 @tracked_tool(tags={"write", "queries", "queries-write", "delete_query"})
@@ -274,14 +266,12 @@ async def delete_query(query_id: int) -> str:
         query_id: The query ID to delete
 
     Returns:
-        Success or error message
+        Success message
     """
-    try:
+    with tool_errors("delete query"):
         client = get_client()
         await client.delete_query(query_id)
         return f"✅ Query #{query_id} deleted."
-    except Exception as e:
-        return format_failure("delete query", e)
 
 
 @tracked_tool(tags={"write", "queries", "queries-write", "star_query"})
@@ -292,14 +282,12 @@ async def star_query(query_id: int) -> str:
         query_id: The query ID to star
 
     Returns:
-        Success or error message
+        Success message
     """
-    try:
+    with tool_errors("star query"):
         client = get_client()
         await client.star_query(query_id)
         return f"✅ Query #{query_id} starred."
-    except Exception as e:
-        return format_failure("star query", e)
 
 
 @tracked_tool(tags={"write", "queries", "queries-write", "unstar_query"})
@@ -310,11 +298,9 @@ async def unstar_query(query_id: int) -> str:
         query_id: The query ID to unstar
 
     Returns:
-        Success or error message
+        Success message
     """
-    try:
+    with tool_errors("unstar query"):
         client = get_client()
         await client.unstar_query(query_id)
         return f"✅ Query #{query_id} unstarred."
-    except Exception as e:
-        return format_failure("unstar query", e)

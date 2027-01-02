@@ -4,12 +4,11 @@ from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.utils.formatting import (
     change_texts,
-    format_error,
-    format_failure,
     format_page_footer,
     validate_pagination,
 )
 from src.utils.hal import activity_author, resolve_user_names
+from src.utils.tool_errors import tool_errors
 
 
 @tracked_tool(tags={"read", "watchers", "watchers-read", "list_watchers"})
@@ -22,7 +21,7 @@ async def list_watchers(work_package_id: int) -> str:
     Returns:
         List of watchers with IDs and names
     """
-    try:
+    with tool_errors("list watchers"):
         client = get_client()
         result = await client.get_watchers(work_package_id)
         watchers = result.get("_embedded", {}).get("elements", [])
@@ -32,8 +31,6 @@ async def list_watchers(work_package_id: int) -> str:
         for w in watchers:
             text += f"- **{w.get('name', 'Unknown')}** (ID: {w.get('id', 'N/A')})\n"
         return text
-    except Exception as e:
-        return format_error(f"Failed to list watchers: {e!s}")
 
 
 @tracked_tool(
@@ -59,9 +56,8 @@ async def list_available_watchers(
     Returns:
         List of eligible watchers with IDs and names
     """
-    try:
-        if err := validate_pagination(offset, page_size):
-            return err
+    with tool_errors("list available watchers"):
+        validate_pagination(offset, page_size)
 
         client = get_client()
         result = await client.get_available_watchers(
@@ -78,8 +74,6 @@ async def list_available_watchers(
         text += footer
 
         return text
-    except Exception as e:
-        return format_error(f"Failed to list available watchers: {e!s}")
 
 
 @tracked_tool(tags={"write", "watchers", "watchers-write", "add_watcher"})
@@ -91,14 +85,12 @@ async def add_watcher(work_package_id: int, user_id: int) -> str:
         user_id: The user ID to add as watcher (use list_available_watchers to find IDs)
 
     Returns:
-        Success or error message
+        Success message
     """
-    try:
+    with tool_errors("add watcher"):
         client = get_client()
         await client.add_watcher(work_package_id, user_id)
         return f"✅ User #{user_id} is now watching work package #{work_package_id}."
-    except Exception as e:
-        return format_failure("add watcher", e)
 
 
 @tracked_tool(
@@ -117,14 +109,12 @@ async def remove_watcher(work_package_id: int, user_id: int) -> str:
         user_id: The user ID to remove (use list_watchers to find IDs)
 
     Returns:
-        Success or error message
+        Success message
     """
-    try:
+    with tool_errors("remove watcher"):
         client = get_client()
         await client.remove_watcher(work_package_id, user_id)
         return f"✅ User #{user_id} removed from watchers of work package #{work_package_id}."
-    except Exception as e:
-        return format_failure("remove watcher", e)
 
 
 @tracked_tool(tags={"read", "activities", "activities-read", "get_activity"})
@@ -140,7 +130,7 @@ async def get_activity(activity_id: int) -> str:
     Returns:
         Author, date, full comment text and field changes
     """
-    try:
+    with tool_errors("get activity"):
         client = get_client()
         activity = await client.get_activity(activity_id)
         text = f"✅ **Activity #{activity.get('id')}**\n\n"
@@ -158,8 +148,6 @@ async def get_activity(activity_id: int) -> str:
             text += "\n**Changes**:\n"
             text += "".join(f"- {change}\n" for change in changes)
         return text
-    except Exception as e:
-        return format_error(f"Failed to get activity: {e!s}")
 
 
 @tracked_tool(
@@ -186,15 +174,13 @@ async def update_activity(
     Returns:
         Success message with updated comment preview
     """
-    try:
+    with tool_errors("update activity"):
         client = get_client()
         activity = await client.update_activity(activity_id, comment)
         updated_raw = activity.get("comment", {}).get("raw", comment)
         text = f"✅ Activity #{activity_id} updated.\n\n"
         text += f"**Comment**: {updated_raw[:200]}{'...' if len(updated_raw) > 200 else ''}\n"
         return text
-    except Exception as e:
-        return format_failure("update activity", e)
 
 
 @tracked_tool(
@@ -217,7 +203,7 @@ async def list_available_assignees(work_package_id: int) -> str:
     Returns:
         List of assignable users with IDs and names
     """
-    try:
+    with tool_errors("list available assignees"):
         client = get_client()
         result = await client.get_available_assignees(work_package_id)
         users = result.get("_embedded", {}).get("elements", [])
@@ -229,5 +215,3 @@ async def list_available_assignees(work_package_id: int) -> str:
             if u.get("email"):
                 text += f"  Email: {u['email']}\n"
         return text
-    except Exception as e:
-        return format_error(f"Failed to list available assignees: {e!s}")

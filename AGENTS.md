@@ -64,7 +64,7 @@ The server is a [FastMCP](https://github.com/jlowin/fastmcp) application. The in
 
 **Adding a tool:** Create or edit a file in `src/tools/`, decorate the function with `@tracked_tool(tags={...})`, and add the module to the import block in `src/server.py`. Every tool must carry exactly one access tag (`read` or `write`) plus at least one category tag. `test_tags.py` enforces this.
 
-**Tool pattern:** Each tool imports `mcp` and `get_client` from `src.server`. It calls `get_client()` at runtime (not import time) to get the `OpenProjectClient` instance. Tools use Pydantic models for complex inputs and return formatted strings.
+**Tool pattern:** Each tool imports `mcp` and `get_client` from `src.server`. It calls `get_client()` at runtime (not import time) to get the `OpenProjectClient` instance. Tools use Pydantic models for complex inputs and return formatted strings. A failed call raises `ToolError`, never returns an error text: put the body of the tool in `with tool_errors("<what it does>"):` (`src/utils/tool_errors.py`). A write that did only a part of its work is a failed call too, and its text says what exists and what not to repeat. In `src/client.py`, raise `OpenProjectError` or a subclass for a failure that the caller must understand. Any exception but that one and `ValueError` counts as a defect: the caller gets only its type, and the log gets the rest.
 
 **`OpenProjectClient` (`src/client.py`):** Async HTTP client wrapping OpenProject API v3. All API calls go through `_request()`. Handles auth (Basic with API key), optional proxy, optional custom CA bundle, pagination, and custom-field merging for work packages.
 
@@ -120,10 +120,10 @@ All PR titles must follow Conventional Commits with a required scope: `type(scop
 | `release` | Release tooling, versioning |
 | `auth` | Authentication, API key handling |
 
-For breaking changes, add a `BREAKING CHANGE:` footer in the PR body:
+For breaking changes, put a `!` before the colon of the PR title, and add a `BREAKING CHANGE:` footer to the commit message and the PR body. Release Please reads the squash commit, not the PR body:
 
 ```
-feat(server): remove legacy auth endpoint
+feat(server)!: remove legacy auth endpoint
 
 BREAKING CHANGE: The /auth/v1 endpoint has been removed.
 ```

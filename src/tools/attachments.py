@@ -4,12 +4,14 @@ import base64
 import binascii
 from typing import Literal
 
+from fastmcp.exceptions import ToolError
 from pydantic import Field
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
-from src.utils.formatting import format_error, format_failure, format_success
+from src.utils.formatting import format_success
+from src.utils.tool_errors import tool_errors
 
 Container = Literal["work_packages", "wiki_pages"]
 _WHITESPACE = b" \t\r\n"
@@ -54,18 +56,18 @@ async def upload_attachment(input: UploadAttachmentInput) -> str:
             "content_type": "image/png"
         }
     """
-    try:
+    with tool_errors("upload attachment"):
         try:
             file_bytes = base64.b64decode(
                 input.file_content_base64.encode("ascii").translate(None, _WHITESPACE),
                 validate=True,
             )
         except (binascii.Error, ValueError) as e:
-            return format_error(
+            raise ToolError(
                 f"file_content_base64 is not valid base64 ({e}), so nothing was "
                 "uploaded. Send only the encoded file, in the standard alphabet "
                 "(A-Z a-z 0-9 + /) with its = padding, without a 'data:' prefix."
-            )
+            ) from e
 
         client = get_client()
         attachment = await client.upload_attachment(
@@ -83,8 +85,6 @@ async def upload_attachment(input: UploadAttachmentInput) -> str:
         if size is not None:
             result += f"\n**Size**: {size:,} bytes"
         return result
-    except Exception as e:
-        return format_failure("upload attachment", e)
 
 
 @tracked_tool(tags={"read", "attachments", "attachments-read", "list_attachments"})
@@ -98,7 +98,7 @@ async def list_attachments(container_type: Container, container_id: int) -> str:
     Returns:
         List of attachments with IDs, filenames, and sizes
     """
-    try:
+    with tool_errors("list attachments"):
         client = get_client()
         result = await client.list_attachments(container_type, container_id)
         items = result.get("_embedded", {}).get("elements", [])
@@ -118,8 +118,6 @@ async def list_attachments(container_type: Container, container_id: int) -> str:
                 text += f" — {created}"
             text += "\n"
         return text
-    except Exception as e:
-        return format_error(f"Failed to list attachments: {e!s}")
 
 
 @tracked_tool(tags={"read", "attachments", "attachments-read", "get_attachment"})
@@ -132,7 +130,7 @@ async def get_attachment(attachment_id: int) -> str:
     Returns:
         Attachment details including filename, size, and download link
     """
-    try:
+    with tool_errors("get attachment"):
         client = get_client()
         att = await client.get_attachment(attachment_id)
 
@@ -149,8 +147,6 @@ async def get_attachment(attachment_id: int) -> str:
         if download:
             text += f"**Download URL**: {download}\n"
         return text
-    except Exception as e:
-        return format_error(f"Failed to get attachment: {e!s}")
 
 
 @tracked_tool(tags={"write", "attachments", "attachments-write", "delete_attachment"})
@@ -163,11 +159,9 @@ async def delete_attachment(attachment_id: int) -> str:
         attachment_id: The attachment ID to delete
 
     Returns:
-        Success or error message
+        Success message
     """
-    try:
+    with tool_errors("delete attachment"):
         client = get_client()
         await client.delete_attachment(attachment_id)
         return format_success(f"Attachment #{attachment_id} deleted.")
-    except Exception as e:
-        return format_failure("delete attachment", e)

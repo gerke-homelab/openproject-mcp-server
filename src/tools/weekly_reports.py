@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any
 
+from fastmcp.exceptions import ToolError
 from pydantic import Field
 
 from src.client import OpenProjectAPIError
@@ -17,13 +18,14 @@ from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
 from src.utils import dates
 from src.utils.dates import IsoDate
-from src.utils.formatting import format_error, with_advice
+from src.utils.formatting import with_advice
 from src.utils.hal import link_target
 from src.utils.report_formatter import (
     RAW_ITEMS_LIMIT,
     format_report_data_json,
     format_weekly_report_markdown,
 )
+from src.utils.tool_errors import tool_errors
 
 
 class GenerateWeeklyReportInput(ToolInput):
@@ -431,9 +433,9 @@ async def _generate_weekly_report_impl(input: GenerateWeeklyReportInput) -> str:
     This function does the actual work of generating the report.
     It is called by the @tracked_tool wrapper.
     """
-    try:
+    with tool_errors("generate weekly report"):
         if input.from_date > input.to_date:
-            return format_error("from_date must be before or equal to to_date")
+            raise ToolError("from_date must be before or equal to to_date")
 
         inputs = await _read_report_inputs(
             input.project_id, input.from_date, input.to_date
@@ -464,9 +466,6 @@ async def _generate_weekly_report_impl(input: GenerateWeeklyReportInput) -> str:
         for name, note in inputs.notices(raw=False).items():
             report += f"\n\n**{name}**: {note}"
         return report
-
-    except Exception as e:
-        return format_error(f"Failed to generate weekly report: {e!s}")
 
 
 @tracked_tool(
@@ -552,9 +551,9 @@ async def get_report_data(input: GetReportDataInput) -> str:
             "to_date": "2025-12-08"
         }
     """
-    try:
+    with tool_errors("get report data"):
         if input.from_date > input.to_date:
-            return format_error("from_date must be before or equal to to_date")
+            raise ToolError("from_date must be before or equal to to_date")
 
         inputs = await _read_report_inputs(
             input.project_id, input.from_date, input.to_date
@@ -580,9 +579,6 @@ async def get_report_data(input: GetReportDataInput) -> str:
         }
 
         return json.dumps(result, indent=2, ensure_ascii=False)
-
-    except Exception as e:
-        return format_error(f"Failed to get report data: {e!s}")
 
 
 @tracked_tool(
@@ -614,7 +610,7 @@ async def generate_this_week_report(
             "team_name": "Backend Team"
         }
     """
-    try:
+    with tool_errors("generate this week's report"):
         # Calculate current week (Monday to Sunday)
         current_day = dates.today()
 
@@ -637,9 +633,6 @@ async def generate_this_week_report(
         )
 
         return await _generate_weekly_report_impl(input_data)
-
-    except Exception as e:
-        return format_error(f"Failed to generate this week's report: {e!s}")
 
 
 @tracked_tool(
@@ -671,7 +664,7 @@ async def generate_last_week_report(
             "team_name": "Backend Team"
         }
     """
-    try:
+    with tool_errors("generate last week's report"):
         # Calculate last week (Monday to Sunday)
         current_day = dates.today()
 
@@ -694,6 +687,3 @@ async def generate_last_week_report(
         )
 
         return await _generate_weekly_report_impl(input_data)
-
-    except Exception as e:
-        return format_error(f"Failed to generate last week's report: {e!s}")

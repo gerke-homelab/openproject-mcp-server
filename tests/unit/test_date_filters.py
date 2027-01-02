@@ -72,7 +72,7 @@ async def _call(tool: str, arguments: dict) -> str:
 
 
 async def _sent(op_client, tool: str, **arguments) -> list[dict]:
-    assert "❌" not in await _call(tool, arguments)
+    await _call(tool, arguments)
     return json.loads(op_client.get_work_packages.await_args.kwargs["filters"])
 
 

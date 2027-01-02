@@ -5,8 +5,9 @@ import json
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from tool_failure import failure
 
-from src.client import OpenProjectClient
+from src.client import OpenProjectClient, OpenProjectError
 from src.tools.work_packages import search_work_packages
 
 
@@ -86,10 +87,10 @@ async def test_empty_search_says_that_the_other_searches_found_nothing(monkeypat
     assert "To see them" not in text
 
 
-@pytest.mark.parametrize("failure", [Exception("API Error 500: boom"), "hang"])
-async def test_failed_extra_check_keeps_the_empty_answer(monkeypatch, failure):
+@pytest.mark.parametrize("fault", [OpenProjectError("API Error 500: boom"), "hang"])
+async def test_failed_extra_check_keeps_the_empty_answer(monkeypatch, fault):
     monkeypatch.setattr("src.tools.work_packages._EXTRA_SEARCH_SECONDS", 0.01)
-    _client(monkeypatch, subject_open=0, subject_all=2, text_all=failure)
+    _client(monkeypatch, subject_open=0, subject_all=2, text_all=fault)
     text = await search_work_packages("login")
     assert "No work packages found" in text
     assert "- Closed: 2 match." in text
@@ -98,8 +99,8 @@ async def test_failed_extra_check_keeps_the_empty_answer(monkeypatch, failure):
 
 
 async def test_failed_search_is_still_an_error(monkeypatch):
-    calls = _client(monkeypatch, subject_open=Exception("API Error 500: boom"))
-    text = await search_work_packages("login")
+    calls = _client(monkeypatch, subject_open=OpenProjectError("API Error 500: boom"))
+    text = await failure(search_work_packages("login"))
     assert "Failed to search work packages" in text
     assert len(calls) == 1
 

@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import pytest
 from aiohttp import web
+from tool_failure import failure
 
 from src.client import OpenProjectClient
 from src.time_limit import SETTING, time_limit
@@ -154,7 +155,7 @@ def _create(**fields):
 async def test_fault_after_the_create_gives_the_id_and_forbids_a_repeat(fault):
     limit = {"seconds": SHORT_LIMIT} if fault == "hang" else {}
     server = Server(relations=FAULTS[fault], **limit)
-    text = await server.run(create_work_package, _create(relations=RELATIONS))
+    text = await failure(server.run(create_work_package, _create(relations=RELATIONS)))
     assert server.steps.count("create") == 1
     first_line = text.splitlines()[0]
     assert "Work package #42 was created" in first_line
@@ -166,7 +167,7 @@ async def test_fault_after_the_create_gives_the_id_and_forbids_a_repeat(fault):
 async def test_fault_after_the_update_says_that_the_update_is_done(fault):
     limit = {"seconds": SHORT_LIMIT} if fault == "hang" else {}
     server = Server(activities=FAULTS[fault], **limit)
-    text = await server.run(update_work_package, _update_with_comment())
+    text = await failure(server.run(update_work_package, _update_with_comment()))
     assert server.steps.count("update") == 1
     first_line = text.splitlines()[0]
     assert "Work package #42" in first_line
@@ -177,8 +178,8 @@ async def test_fault_after_the_update_says_that_the_update_is_done(fault):
 
 async def test_user_without_the_right_to_set_a_parent_gets_no_work_package():
     server = Server(create=NO_RIGHT_TO_SET_PARENT)
-    text = await server.run(
-        create_work_package, _create(parent_id=7, relations=RELATIONS)
+    text = await failure(
+        server.run(create_work_package, _create(parent_id=7, relations=RELATIONS))
     )
     assert server.steps == ["read", "form", "create"]
     assert "Failed to create work package" in text
@@ -188,21 +189,21 @@ async def test_user_without_the_right_to_set_a_parent_gets_no_work_package():
 
 async def test_user_without_the_right_to_relate_is_told_the_reason():
     server = Server(relations=NO_RIGHT_TO_RELATE)
-    text = await server.run(create_work_package, _create(relations=RELATIONS))
+    text = await failure(server.run(create_work_package, _create(relations=RELATIONS)))
     assert server.steps.count("relations") == len(RELATIONS)
     assert text.count("do not have edit permissions") == len(RELATIONS)
 
 
 async def test_user_without_the_right_to_update_posts_no_comment():
     server = Server(update=NO_RIGHT_TO_COMMENT)
-    text = await server.run(update_work_package, _update_with_comment())
+    text = await failure(server.run(update_work_package, _update_with_comment()))
     assert "activities" not in server.steps
     assert "The comment was not added" in text
 
 
 async def test_time_limit_that_cuts_a_relation_names_what_is_stored_and_what_is_not():
     server = Server(seconds=SHORT_LIMIT, relations=HANG)
-    text = await server.run(create_work_package, _create(relations=RELATIONS))
+    text = await failure(server.run(create_work_package, _create(relations=RELATIONS)))
     first, *_, second = [line for line in text.splitlines() if "❌" in line][1:]
     assert "Work package #42 was created" in text.splitlines()[0]
     assert "Tried to create relation '#42 follows #12'" in first
@@ -215,7 +216,7 @@ async def test_time_limit_that_cuts_a_relation_names_what_is_stored_and_what_is_
 async def test_relation_without_time_for_an_answer_is_not_sent(monkeypatch):
     monkeypatch.setattr(OpenProjectClient, "MIN_WRITE_TIME", 1.0)
     server = Server(seconds=3.0, create=1.2)
-    text = await server.run(create_work_package, _create(relations=RELATIONS))
+    text = await failure(server.run(create_work_package, _create(relations=RELATIONS)))
     assert server.steps == ["read", "form", "create"]
     assert "Work package #42 was created" in text.splitlines()[0]
     assert "This request wrote nothing" in text
@@ -226,7 +227,7 @@ async def test_relation_without_time_for_an_answer_is_not_sent(monkeypatch):
 
 async def test_time_limit_that_cuts_the_comment_says_that_its_result_is_unknown():
     server = Server(seconds=SHORT_LIMIT, activities=HANG)
-    text = await server.run(update_work_package, _update_with_comment())
+    text = await failure(server.run(update_work_package, _update_with_comment()))
     assert "Work package #42 was updated" in text.splitlines()[0]
     assert "Tried to add comment" in text
     assert "result is unknown" in text
@@ -236,7 +237,7 @@ async def test_time_limit_that_cuts_the_comment_says_that_its_result_is_unknown(
 async def test_comment_without_time_for_an_answer_is_not_sent(monkeypatch):
     monkeypatch.setattr(OpenProjectClient, "MIN_WRITE_TIME", 1.0)
     server = Server(seconds=3.0, update=1.2)
-    text = await server.run(update_work_package, _update_with_comment())
+    text = await failure(server.run(update_work_package, _update_with_comment()))
     assert "activities" not in server.steps
     assert "Work package #42 was updated" in text.splitlines()[0]
     assert "This request wrote nothing" in text
@@ -245,7 +246,7 @@ async def test_comment_without_time_for_an_answer_is_not_sent(monkeypatch):
 
 async def test_time_limit_that_cuts_the_update_sends_no_comment():
     server = Server(seconds=SHORT_LIMIT, update=HANG)
-    text = await server.run(update_work_package, _update_with_comment())
+    text = await failure(server.run(update_work_package, _update_with_comment()))
     assert "activities" not in server.steps
     assert "Tried to update work package" in text
     assert "The comment was not added" in text
@@ -253,7 +254,7 @@ async def test_time_limit_that_cuts_the_update_sends_no_comment():
 
 async def test_time_limit_that_cuts_the_create_sends_no_relation():
     server = Server(seconds=SHORT_LIMIT, create=HANG)
-    text = await server.run(create_work_package, _create(relations=RELATIONS))
+    text = await failure(server.run(create_work_package, _create(relations=RELATIONS)))
     assert server.steps == ["read", "form", "create"]
     assert "Tried to create work package" in text
     assert "No relation was created" in text

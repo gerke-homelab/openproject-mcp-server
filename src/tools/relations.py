@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from fastmcp.exceptions import ToolError
 from pydantic import Field
 
 from src.server import get_client
@@ -9,13 +10,12 @@ from src.tool_registry import tracked_tool
 from src.tools.relation_writes import CreateRelationInput
 from src.tools.tool_input import ToolInput
 from src.utils.formatting import (
-    format_error,
-    format_failure,
     format_incomplete,
     format_relation,
     format_relation_for,
     format_success,
 )
+from src.utils.tool_errors import tool_errors
 
 
 class UpdateRelationInput(ToolInput):
@@ -60,7 +60,7 @@ async def create_work_package_relation(input: CreateRelationInput) -> str:
             "description": "Wait 2 days after completion"
         }
     """
-    try:
+    with tool_errors("create relation"):
         client = get_client()
 
         result = await client.create_work_package_relation(input.api_data())
@@ -70,9 +70,6 @@ async def create_work_package_relation(input: CreateRelationInput) -> str:
         text += format_relation(result)
 
         return text
-
-    except Exception as e:
-        return format_failure("create relation", e)
 
 
 @tracked_tool(
@@ -93,7 +90,7 @@ async def list_work_package_relations(work_package_id: int) -> str:
         List of all relations, each stated from the side of this work package
         (for example "blocked by #12: subject")
     """
-    try:
+    with tool_errors("list relations"):
         client = get_client()
 
         # Get relations for a specific work package
@@ -116,9 +113,6 @@ async def list_work_package_relations(work_package_id: int) -> str:
 
         return text
 
-    except Exception as e:
-        return format_error(f"Failed to list relations: {e!s}")
-
 
 @tracked_tool(
     tags={
@@ -137,7 +131,7 @@ async def get_work_package_relation(relation_id: int) -> str:
     Returns:
         Detailed relation information
     """
-    try:
+    with tool_errors("get relation"):
         client = get_client()
         rel = await client.get_work_package_relation(relation_id)
 
@@ -145,9 +139,6 @@ async def get_work_package_relation(relation_id: int) -> str:
         text += format_relation(rel)
 
         return text
-
-    except Exception as e:
-        return format_error(f"Failed to get relation: {e!s}")
 
 
 @tracked_tool(
@@ -167,7 +158,7 @@ async def update_work_package_relation(input: UpdateRelationInput) -> str:
     Returns:
         Success message with updated relation details
     """
-    try:
+    with tool_errors("update relation"):
         client = get_client()
 
         update_data: dict[str, Any] = {}
@@ -178,7 +169,7 @@ async def update_work_package_relation(input: UpdateRelationInput) -> str:
             update_data["description"] = input.description
 
         if not update_data:
-            return format_error("No fields provided to update")
+            raise ToolError("No fields provided to update")
 
         result = await client.update_work_package_relation(
             input.relation_id, update_data
@@ -190,9 +181,6 @@ async def update_work_package_relation(input: UpdateRelationInput) -> str:
         text += format_relation(result)
 
         return text
-
-    except Exception as e:
-        return format_failure("update relation", e)
 
 
 @tracked_tool(
@@ -210,9 +198,9 @@ async def delete_work_package_relation(relation_id: int) -> str:
         relation_id: ID of the relation to delete
 
     Returns:
-        Success or error message
+        Success message
     """
-    try:
+    with tool_errors("delete relation"):
         client = get_client()
 
         success = await client.delete_work_package_relation(relation_id)
@@ -220,7 +208,4 @@ async def delete_work_package_relation(relation_id: int) -> str:
         if success:
             return format_success(f"Relation #{relation_id} deleted successfully")
         else:
-            return format_error(f"Failed to delete relation #{relation_id}")
-
-    except Exception as e:
-        return format_failure("delete relation", e)
+            raise ToolError(f"Failed to delete relation #{relation_id}")

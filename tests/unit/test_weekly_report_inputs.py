@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from live_shapes import link, relation, time_entry, work_package
+from tool_failure import failure
 
 from src import server
 from src.client import OpenProjectAPIError, OpenProjectClient
@@ -413,7 +414,8 @@ async def test_report_fails_for_an_error_that_is_not_about_the_past_state(
         "/projects/4/work_packages": OpenProjectAPIError("API Error 403", "{}")
     }
 
-    assert "Failed to generate weekly report: API Error 403" in await _markdown()
+    text = await failure(_markdown())
+    assert "Failed to generate weekly report: API Error 403" in text
     assert None not in [time for time, _ in _work_package_queries(op_server)]
 
 

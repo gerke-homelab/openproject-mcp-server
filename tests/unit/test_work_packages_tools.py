@@ -25,6 +25,7 @@ from live_shapes import (
     relation,
     work_package,
 )
+from tool_failure import failure
 
 from src.server import mcp
 from src.tools.work_packages import (
@@ -553,9 +554,8 @@ async def test_get_work_package_not_found():
         mock_client.get_work_package = AsyncMock(side_effect=Exception("404 Not Found"))
         mock_get_client.return_value = mock_client
 
-        result = await get_work_package(9999)
+        result = await failure(get_work_package(9999))
 
-        assert "❌" in result
         assert "9999" in result or "Not Found" in result
 
 
@@ -592,7 +592,7 @@ async def test_list_work_packages_rejects_non_multiple_offset():
     with patch("src.tools.work_packages.get_client") as mock_get_client:
         mock_client = AsyncMock()
         mock_get_client.return_value = mock_client
-        result = await list_work_packages(offset=1, page_size=20)
+        result = await failure(list_work_packages(offset=1, page_size=20))
         assert "multiple of page_size" in result
         mock_client.get_work_packages.assert_not_called()
 
@@ -601,7 +601,7 @@ async def test_search_work_packages_rejects_non_multiple_offset():
     with patch("src.tools.work_packages.get_client") as mock_get_client:
         mock_client = AsyncMock()
         mock_get_client.return_value = mock_client
-        result = await search_work_packages("anything", offset=1, page_size=20)
+        result = await failure(search_work_packages("anything", offset=1, page_size=20))
         assert "multiple of page_size" in result
         mock_client.get_work_packages.assert_not_called()
 
@@ -620,16 +620,15 @@ async def test_list_work_packages_footer_never_inverts_when_page_empty():
         assert "No work packages found" in result
 
 
-async def _update(fields: dict, response: dict | None = None):
+async def _update(fields: dict, response: dict | None = None, *, fails: bool = False):
     with patch("src.tools.work_packages.get_client") as mock_get_client:
         mock_client = AsyncMock()
         mock_client.update_work_package = AsyncMock(
             return_value=response or {"id": 1, "subject": "s"}
         )
         mock_get_client.return_value = mock_client
-        text = await update_work_package(
-            UpdateWorkPackageInput(work_package_id=1, **fields)
-        )
+        call = update_work_package(UpdateWorkPackageInput(work_package_id=1, **fields))
+        text = await (failure(call) if fails else call)
         return text, mock_client.update_work_package
 
 
@@ -663,7 +662,7 @@ def test_update_refuses_null_for_field_that_cannot_be_cleared(field):
     "fields", [{}, {"custom_fields": {}}, {"validate_status_transition": False}]
 )
 async def test_update_without_changes_reports_no_fields(fields):
-    text, update = await _update(fields)
+    text, update = await _update(fields, fails=True)
     assert "No fields provided to update" in text
     update.assert_not_awaited()
 

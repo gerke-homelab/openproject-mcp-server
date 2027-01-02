@@ -49,7 +49,9 @@ async def test_an_allowed_job_has_no_write_tool(server):
     async with Client(f"{server.url}/mcp", auth=job_token(server)) as client:
         tools = await client.list_tools()
         server.openproject.callers.clear()
-        refused = await ask(client, "delete_work_package", {"work_package_id": 1})
+        refused = await ask(
+            client, "delete_work_package", {"work_package_id": 1}, fails=True
+        )
     names = {tool.name for tool in tools}
     assert "list_work_packages" in names
     assert not names & {"create_work_package", "delete_work_package", "add_watcher"}

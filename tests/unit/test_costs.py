@@ -4,6 +4,10 @@ import os
 import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from tool_failure import failure
+
+from src.client import OpenProjectError
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -61,9 +65,11 @@ async def test_get_budget():
 
 async def test_get_budget_error():
     mock = _mock_client()
-    mock.get_budget = AsyncMock(side_effect=Exception("API Error 404: not found"))
+    mock.get_budget = AsyncMock(
+        side_effect=OpenProjectError("API Error 404: not found")
+    )
     with patch("src.tools.costs.get_client", return_value=mock):
         from src.tools.costs import get_budget
 
-        result = await get_budget(999)
+        result = await failure(get_budget(999))
         assert "Failed" in result

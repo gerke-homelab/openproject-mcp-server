@@ -6,6 +6,7 @@ import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from tool_failure import failure
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -134,12 +135,12 @@ async def test_list_attachments_tool():
             print("✅ PASSED: list_attachments tool")
 
 
-async def _upload(content: str) -> tuple[str, AsyncMock]:
+async def _upload(content: str, *, fails: bool = False) -> tuple[str, AsyncMock]:
     from src.tools.attachments import UploadAttachmentInput, upload_attachment
 
     client = _mock_client({"upload_attachment": {"id": 1, "fileName": "f"}})
     with patch("src.tools.attachments.get_client", return_value=client):
-        text = await upload_attachment(
+        call = upload_attachment(
             UploadAttachmentInput(
                 container_type="work_packages",
                 container_id=5,
@@ -147,6 +148,7 @@ async def _upload(content: str) -> tuple[str, AsyncMock]:
                 filename="f",
             )
         )
+        text = await (failure(call) if fails else call)
     return text, client.upload_attachment
 
 
@@ -162,8 +164,7 @@ async def _upload(content: str) -> tuple[str, AsyncMock]:
     ],
 )
 async def test_content_that_is_not_base64_is_refused(content):
-    text, upload = await _upload(content)
-    assert text.startswith("❌")
+    text, upload = await _upload(content, fails=True)
     assert "nothing was uploaded" in text
     upload.assert_not_awaited()
 
