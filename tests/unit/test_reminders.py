@@ -2,6 +2,11 @@
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+from fastmcp import Client
+
+from src.server import mcp
+
 
 def _mock_client(responses: dict) -> MagicMock:
     client = MagicMock()
@@ -68,3 +73,21 @@ async def test_create_reminder_no_note():
             42, "2026-06-26T09:00:00Z", note=None
         )
         assert "4" in result or "created" in result.lower()
+
+
+@pytest.mark.parametrize(
+    "remind_at",
+    ["2027-02-01T09:00:00 UTC", "2027-02-01 9:00", "2027-02-01T09:00:00Z ", "tomorrow"],
+)
+async def test_time_that_cannot_be_compared_is_refused_before_the_request(remind_at):
+    client = _mock_client({"create_reminder": {"id": 5}})
+    with patch("src.tools.reminders.get_client", return_value=client):
+        async with Client(mcp) as mcp_client:
+            result = await mcp_client.call_tool(
+                "create_reminder",
+                {"work_package_id": 42, "remind_at": remind_at},
+                raise_on_error=False,
+            )
+    assert result.is_error
+    assert "must be an ISO 8601 time, for example" in result.content[0].text
+    client.create_reminder.assert_not_called()

@@ -100,7 +100,8 @@ def without_credentials(text: str, *configured_urls: str | None) -> str:
 class ValueNotStoredError(ValueError):
     """A write succeeded, but the server did not store every value that was sent.
 
-    ``resource`` is the resource as the server returned it.
+    ``resource`` is the answer of the server in the form that was compared: a new
+    relation starts at the work package of the request.
     """
 
     def __init__(self, message: str, resource: dict) -> None:
@@ -295,6 +296,19 @@ def _collapse_spaces(name: str) -> str:
     return " ".join(name.split())
 
 
+_INVISIBLE = re.compile(r"[\x00-\x1f\x7f\u200b\u200c\u200d\u2060\ufeff]")
+
+
+def _remove_invisible(text: str) -> str:
+    """Remove control and zero-width characters, as OpenProject does."""
+    return _INVISIBLE.sub("", text)
+
+
+def _empty_if_blank(text: str) -> str:
+    """Return an empty text for a text of only whitespace, as OpenProject does."""
+    return text if text.strip() else ""
+
+
 def _link_to(collection: str, resource_id: int | str | None) -> dict[str, str | None]:
     """Build a HAL link to a resource; an ID of None builds the link that clears it."""
     if resource_id is None:
@@ -326,6 +340,38 @@ def _is_same_date(sent: str, stored: str) -> bool:
     return False
 
 
+def _is_same_moment(sent: str, stored: str) -> bool:
+    """Compare two ISO 8601 times to the second; one without a zone is in UTC."""
+    moments = []
+    for text in (sent, stored):
+        try:
+            moment = datetime.fromisoformat(text).replace(microsecond=0)
+        except ValueError:
+            return False
+        moments.append(moment if moment.tzinfo else moment.replace(tzinfo=UTC))
+    return moments[0] == moments[1]
+
+
+_DURATION = re.compile(
+    r"P(?:([\d.]+)D)?(?:T(?:([\d.]+)H)?(?:([\d.]+)M)?(?:([\d.]+)S)?)?"
+)
+_SECONDS_PER_UNIT = (86400, 3600, 60, 1)
+
+
+def _is_same_duration(sent: str, stored: str) -> bool:
+    """Compare two ISO 8601 durations; OpenProject cuts off parts of a second."""
+    seconds = []
+    for duration in (sent, stored):
+        match = _DURATION.fullmatch(duration)
+        if match is None:
+            return False
+        amounts = (float(amount or 0) for amount in match.groups())
+        seconds.append(
+            sum(a * s for a, s in zip(amounts, _SECONDS_PER_UNIT, strict=True))
+        )
+    return abs(seconds[0] - seconds[1]) <= 1
+
+
 def _canonical_url(url: str) -> str:
     """Lowercase the scheme and host, and add the scheme that OpenProject adds."""
     url = url.strip()
@@ -355,6 +401,10 @@ def _is_stored(sent: Any, stored: Any, field_type: str | None) -> bool:
         return _is_empty(sent) and _is_empty(stored)
     if field_type == "Date":
         return _is_same_date(str(sent), stored)
+    if field_type == "DateTime":
+        return _is_same_moment(str(sent), str(stored))
+    if field_type == "Duration":
+        return _is_same_duration(str(sent), str(stored))
     if field_type == "Integer":
         try:
             return Decimal(sent) == Decimal(stored)
@@ -424,7 +474,26 @@ _BUILT_IN_TYPES = {
     "startDate": "Date",
     "dueDate": "Date",
     "date": "Date",
+    "endDate": "Date",
+    "spentOn": "Date",
+    "remindAt": "DateTime",
+    "hours": "Duration",
     "percentageDone": "Integer",
+}
+
+
+_FIELDS_HIDDEN_WITHOUT_PERMISSION = {
+    "User": ("admin",),
+    "Project": ("description", "status", "statusExplanation"),
+}
+
+_DEFAULT_REMEDY = "Do not repeat the call; correct the stored values if necessary."
+_REMEDIES = {
+    "Attachment": "Delete the attachment and upload it again.",
+    "The list of file links": (
+        "List the file links of the work package, and link only the files that are "
+        "missing."
+    ),
 }
 
 
@@ -436,9 +505,15 @@ def _verify_stored(
     OpenProject can answer with success and still ignore a value, for example a
     date that it derives. A milestone has one ``date`` in place of two dates.
 
+    OpenProject leaves some values out if the user has no permission to see them.
+    Such a value is unknown, not lost. A member can also keep roles that were not
+    sent, for example from a group. Both become a note for ``format_notes``.
+
     Args:
-        response: The resource that the server returned.
+        response: The resource that the server returned. Gets the key ``_notes``
+            if there is a note.
         sent: The request payload; it must hold only what the caller asked for.
+            ``_meta`` and ``password`` are not compared: no answer holds them.
         resource: Name of the resource for the message, e.g. "Work package".
         outcome: What happened to the resource ("created" or "updated").
         schema: The form schema, which gives the types of the custom fields.
@@ -447,16 +522,22 @@ def _verify_stored(
         ValueNotStoredError: Names each field, the value sent and the value stored.
     """
     problems = []
+    notes = []
+    unknown = []
+    hidden = _FIELDS_HIDDEN_WITHOUT_PERMISSION.get(resource, ())
     date_hint = ""
     for name, value in sent.items():
-        if name in ("lockVersion", "_links"):
+        if name in ("lockVersion", "_links", "_meta", "password"):
+            continue
+        if name in hidden and name not in response:
+            unknown.append(name)
             continue
         stored = response.get(name, response.get(_DATE_COUNTERPART.get(name, name)))
         field_type = _BUILT_IN_TYPES.get(name) or (schema or {}).get(name, {}).get(
             "type"
         )
         if not _is_stored(value, stored, field_type):
-            if name in _DATE_COUNTERPART:
+            if name in _DATE_COUNTERPART and resource == "Work package":
                 date_hint = (
                     " OpenProject derives the dates of an automatically scheduled "
                     "parent or successor, and moves dates off non-working days."
@@ -466,20 +547,45 @@ def _verify_stored(
             )
     stored_links = response.get("_links", {})
     for name, link in sent.get("_links", {}).items():
+        if name in hidden and name not in stored_links:
+            unknown.append(name)
+            continue
         stored_link = stored_links.get(name)
-        if not _same_ids(_link_ids(link), _link_ids(stored_link)):
+        sent_ids, stored_ids = _link_ids(link), _link_ids(stored_link)
+        if name == "roles":
+            other_roles = [
+                role
+                for role in stored_link or []
+                if not set(_link_ids(role)) <= set(sent_ids)
+            ]
+            if other_roles:
+                notes.append(
+                    f"The member also has roles that were not sent, for example from "
+                    f"a group: {_describe_link(other_roles)}."
+                )
+            is_stored = set(sent_ids) <= set(stored_ids)
+        else:
+            is_stored = _same_ids(sent_ids, stored_ids)
+        if not is_stored:
             problems.append(
                 f"{name}: asked for {_describe_link(link)}, "
                 f"stored {_describe_link(stored_link)}"
             )
+    if unknown:
+        notes.append(
+            f"{', '.join(unknown)} could not be checked, because OpenProject does not "
+            f"show it to this user."
+        )
+    if notes:
+        response["_notes"] = notes
     if problems:
+        remedy = _REMEDIES.get(resource, _DEFAULT_REMEDY)
         if response.get("id") is not None:
             resource = f"{resource} #{response['id']}"
         raise ValueNotStoredError(
             f"{resource} was {outcome}, but OpenProject did "
             f"not store every value. {'; '.join(problems)}. The other values were "
-            f"saved.{date_hint} Do not repeat the call; correct the "
-            f"stored values if necessary.",
+            f"saved.{date_hint} {remedy}{''.join(f' {note}' for note in notes)}",
             response,
         )
 
@@ -510,6 +616,45 @@ def _require_lag_support(relation_type: str | None) -> None:
             f"Nothing was written. A lag is valid only for 'follows' and "
             f"'precedes' relations, not for {relation_type!r}."
         )
+
+
+_REVERSE_RELATION_TYPES = {
+    "follows": "precedes",
+    "blocks": "blocked",
+    "duplicates": "duplicated",
+    "includes": "partof",
+    "requires": "required",
+}
+
+
+def _relation_seen_from(work_package_id: int, relation: dict) -> dict:
+    """Return a relation in the direction that starts at the given work package.
+
+    OpenProject stores "A precedes B" as "B follows A".
+    """
+    links = relation.get("_links", {})
+    if _link_ids(links.get("to")) != [str(work_package_id)]:
+        return relation
+    relation_type = relation.get("type", "")
+    return {
+        **relation,
+        "type": _REVERSE_RELATION_TYPES.get(relation_type, relation_type),
+        "_links": {**links, "from": links["to"], "to": links.get("from")},
+    }
+
+
+def _values_by_file(files: list[dict]) -> dict[str, Any]:
+    """Return each value of the linked files under a name that is unique."""
+    return {
+        f"{name} of file {file['id']}": value
+        for file in files
+        for name, value in file.items()
+    }
+
+
+def _linked_file_data(answer: dict) -> dict[str, Any]:
+    links = answer.get("_embedded", {}).get("elements", [])
+    return _values_by_file([link["originData"] for link in links])
 
 
 class OpenProjectClient:
@@ -1769,7 +1914,9 @@ class OpenProjectClient:
                 "href": f"/api/v3/time_entries/activities/{data['activity_id']}"
             }
 
-        return await self._request("POST", "/time_entries", payload)
+        result = await self._request("POST", "/time_entries", payload)
+        _verify_stored(result, payload, "Time entry", "created")
+        return result
 
     async def update_time_entry(self, time_entry_id: int, data: dict) -> dict:
         """
@@ -1796,7 +1943,9 @@ class OpenProjectClient:
                 "href": f"/api/v3/time_entries/activities/{data['activity_id']}"
             }
 
-        return await self._request("PATCH", f"/time_entries/{time_entry_id}", payload)
+        result = await self._request("PATCH", f"/time_entries/{time_entry_id}", payload)
+        _verify_stored(result, payload, "Time entry", "updated")
+        return result
 
     async def delete_time_entry(self, time_entry_id: int) -> bool:
         """
@@ -1909,7 +2058,9 @@ class OpenProjectClient:
         if "status" in data:
             payload["status"] = data["status"]
 
-        return await self._request("POST", "/versions", payload)
+        result = await self._request("POST", "/versions", payload)
+        _verify_stored(result, payload, "Version", "created")
+        return result
 
     async def check_permissions(self) -> dict:
         """
@@ -1940,7 +2091,7 @@ class OpenProjectClient:
         if "name" in data:
             payload["name"] = _collapse_spaces(data["name"])
         if "identifier" in data:
-            payload["identifier"] = data["identifier"]
+            payload["identifier"] = _remove_invisible(data["identifier"])
         if "description" in data:
             payload["description"] = {"raw": data["description"]}
         if "public" in data:
@@ -1983,7 +2134,7 @@ class OpenProjectClient:
         if "name" in data:
             payload["name"] = _collapse_spaces(data["name"])
         if "identifier" in data:
-            payload["identifier"] = data["identifier"]
+            payload["identifier"] = _remove_invisible(data["identifier"])
         if "description" in data:
             payload["description"] = {"raw": data["description"]}
         if "public" in data:
@@ -2108,7 +2259,9 @@ class OpenProjectClient:
                 "notificationMessage": {"raw": data["notification_message"]}
             }
 
-        return await self._request("POST", "/memberships", payload)
+        result = await self._request("POST", "/memberships", payload)
+        _verify_stored(result, payload, "Membership", "created")
+        return result
 
     async def update_membership(self, membership_id: int, data: dict) -> dict:
         """
@@ -2137,7 +2290,9 @@ class OpenProjectClient:
                 "notificationMessage": {"raw": data["notification_message"]}
             }
 
-        return await self._request("PATCH", f"/memberships/{membership_id}", payload)
+        result = await self._request("PATCH", f"/memberships/{membership_id}", payload)
+        _verify_stored(result, payload, "Membership", "updated")
+        return result
 
     async def delete_membership(self, membership_id: int) -> bool:
         """
@@ -2240,6 +2395,9 @@ class OpenProjectClient:
             raise self._unconfirmed(
                 "POST", None, "The answer has no ID for the new relation."
             )
+        _verify_stored(
+            _relation_seen_from(from_id, result), payload, "Relation", "created"
+        )
         return result
 
     async def list_work_package_relations(self, filters: str | None = None) -> dict:
@@ -2267,22 +2425,20 @@ class OpenProjectClient:
         """
         current_relation = await self.get_work_package_relation(relation_id)
         if "lag" in data:
-            _require_lag_support(
-                data.get("relation_type") or current_relation.get("type")
-            )
+            _require_lag_support(current_relation.get("type"))
 
         # Prepare payload with lock version
         payload = {"lockVersion": current_relation.get("lockVersion", 0)}
 
         # Add fields to update
-        if "relation_type" in data:
-            payload["type"] = data["relation_type"]
         if "lag" in data:
             payload["lag"] = data["lag"]
         if "description" in data:
             payload["description"] = data["description"]
 
-        return await self._request("PATCH", f"/relations/{relation_id}", payload)
+        result = await self._request("PATCH", f"/relations/{relation_id}", payload)
+        _verify_stored(result, payload, "Relation", "updated")
+        return result
 
     async def delete_work_package_relation(self, relation_id: int) -> bool:
         """
@@ -2369,7 +2525,7 @@ class OpenProjectClient:
         if "summary" in data:
             payload["summary"] = data["summary"]
         if "description" in data:
-            payload["description"] = {"raw": data["description"]}
+            payload["description"] = {"raw": _empty_if_blank(data["description"])}
 
         # Set project link (required)
         if "project" in data:
@@ -2377,7 +2533,9 @@ class OpenProjectClient:
                 "project": {"href": f"/api/v3/projects/{data['project']}"}
             }
 
-        return await self._request("POST", "/news", payload)
+        result = await self._request("POST", "/news", payload)
+        _verify_stored(result, payload, "News entry", "created")
+        return result
 
     async def update_news(self, news_id: int, data: dict) -> dict:
         """
@@ -2399,9 +2557,11 @@ class OpenProjectClient:
         if "summary" in data:
             payload["summary"] = data["summary"]
         if "description" in data:
-            payload["description"] = {"raw": data["description"]}
+            payload["description"] = {"raw": _empty_if_blank(data["description"])}
 
-        return await self._request("PATCH", f"/news/{news_id}", payload)
+        result = await self._request("PATCH", f"/news/{news_id}", payload)
+        _verify_stored(result, payload, "News entry", "updated")
+        return result
 
     async def delete_news(self, news_id: int) -> bool:
         """
@@ -2519,7 +2679,11 @@ class OpenProjectClient:
                 f"container_type must be one of {self._ATTACHMENT_CONTAINERS}, got '{container_type}'"
             )
         endpoint = f"/{container_type}/{container_id}/attachments"
-        return await self._upload_request(endpoint, file_bytes, filename, content_type)
+        result = await self._upload_request(
+            endpoint, file_bytes, filename, content_type
+        )
+        _verify_stored(result, {"fileSize": len(file_bytes)}, "Attachment", "uploaded")
+        return result
 
     async def get_attachment(self, attachment_id: int) -> dict:
         """Get metadata for an attachment by ID."""
@@ -2608,9 +2772,11 @@ class OpenProjectClient:
         payload: dict = {"remindAt": remind_at}
         if note is not None:
             payload["note"] = note
-        return await self._request(
+        result = await self._request(
             "POST", f"/work_packages/{work_package_id}/reminders", payload
         )
+        _verify_stored(result, payload, "Reminder", "created")
+        return result
 
     async def get_queries(self, project_id: int | None = None) -> dict:
         """List saved queries, optionally scoped to a project."""
@@ -2649,11 +2815,15 @@ class OpenProjectClient:
 
     async def star_query(self, query_id: int) -> dict:
         """Star a query (pin to top of the list)."""
-        return await self._request("PATCH", f"/queries/{query_id}/star")
+        result = await self._request("PATCH", f"/queries/{query_id}/star")
+        _verify_stored(result, {"starred": True}, "Query", "updated")
+        return result
 
     async def unstar_query(self, query_id: int) -> dict:
         """Unstar a query."""
-        return await self._request("PATCH", f"/queries/{query_id}/unstar")
+        result = await self._request("PATCH", f"/queries/{query_id}/unstar")
+        _verify_stored(result, {"starred": False}, "Query", "updated")
+        return result
 
     async def get_version(self, version_id: int) -> dict:
         """Get a single version by ID."""
@@ -2672,7 +2842,9 @@ class OpenProjectClient:
             payload["endDate"] = data["due_date"]
         if "status" in data:
             payload["status"] = data["status"]
-        return await self._request("PATCH", f"/versions/{version_id}", payload)
+        result = await self._request("PATCH", f"/versions/{version_id}", payload)
+        _verify_stored(result, payload, "Version", "updated")
+        return result
 
     async def delete_version(self, version_id: int) -> bool:
         """Delete a version by ID. Fails if work packages are assigned."""
@@ -2710,17 +2882,19 @@ class OpenProjectClient:
         basic-auth with username/password — API authentication always uses tokens.
         """
         payload = {
-            "login": data["login"],
+            "login": data["login"].strip(),
             "firstName": data["first_name"],
             "lastName": data["last_name"],
-            "email": data["email"],
+            "email": data["email"].strip(),
             "status": data.get("status", "active"),
         }
         if data.get("admin") is not None:
             payload["admin"] = data["admin"]
         if data.get("password"):
             payload["password"] = data["password"]
-        return await self._request("POST", "/users", payload)
+        result = await self._request("POST", "/users", payload)
+        _verify_stored(result, payload, "User", "created")
+        return result
 
     async def update_user(self, user_id: int, data: dict) -> dict:
         """Update an existing user (admin only)."""
@@ -2730,12 +2904,14 @@ class OpenProjectClient:
         if "last_name" in data:
             payload["lastName"] = data["last_name"]
         if "email" in data:
-            payload["email"] = data["email"]
+            payload["email"] = data["email"].strip()
         if "status" in data:
             payload["status"] = data["status"]
         if "admin" in data:
             payload["admin"] = data["admin"]
-        return await self._request("PATCH", f"/users/{user_id}", payload)
+        result = await self._request("PATCH", f"/users/{user_id}", payload)
+        _verify_stored(result, payload, "User", "updated")
+        return result
 
     async def get_principals(
         self,
@@ -2780,17 +2956,21 @@ class OpenProjectClient:
 
     async def create_placeholder_user(self, name: str) -> dict:
         """Create a placeholder user. Only requires a name."""
-        return await self._request("POST", "/placeholder_users", {"name": name})
+        payload = {"name": name}
+        result = await self._request("POST", "/placeholder_users", payload)
+        _verify_stored(result, payload, "Placeholder user", "created")
+        return result
 
     async def update_placeholder_user(self, placeholder_id: int, name: str) -> dict:
         """Update a placeholder user's name."""
         current = await self.get_placeholder_user(placeholder_id)
         lock_version = current.get("lockVersion", 0)
-        return await self._request(
-            "PATCH",
-            f"/placeholder_users/{placeholder_id}",
-            {"name": name, "lockVersion": lock_version},
+        payload = {"name": name, "lockVersion": lock_version}
+        result = await self._request(
+            "PATCH", f"/placeholder_users/{placeholder_id}", payload
         )
+        _verify_stored(result, payload, "Placeholder user", "updated")
+        return result
 
     async def delete_placeholder_user(self, placeholder_id: int) -> bool:
         """Delete a placeholder user (admin only)."""
@@ -2836,13 +3016,25 @@ class OpenProjectClient:
         return await self._request("GET", f"/documents/{document_id}")
 
     async def update_document(self, document_id: int, data: dict) -> dict:
-        """Update a document's title or description."""
+        """Update a document's title or description.
+
+        This endpoint takes only attribute names and plain text: it has no lock
+        version, and it would store a Formattable object as text.
+        """
         payload: dict = {}
         if "title" in data:
-            payload["title"] = data["title"]
+            payload["title"] = _remove_invisible(data["title"])
         if "description" in data:
-            payload["description"] = {"raw": data["description"]}
-        return await self._request("PATCH", f"/documents/{document_id}", payload)
+            payload["description"] = data["description"]
+        result = await self._request("PATCH", f"/documents/{document_id}", payload)
+        _verify_stored(result, payload, "Document", "updated")
+        if "description" in payload and result.get("contentBinary"):
+            result["_notes"] = [
+                "The page of this document shows the text of the collaborative "
+                "editor, not this description. The next change in the editor "
+                "replaces the description."
+            ]
+        return result
 
     # ── Phase F: storages ───────────────────────────────────────────────────
 
@@ -2880,31 +3072,48 @@ class OpenProjectClient:
         return await self._request("GET", f"/file_links/{file_link_id}")
 
     async def create_file_links(
-        self, work_package_id: int, storage_id: int, file_infos: list[dict]
+        self, work_package_id: int, storage_id: int, files: list[dict]
     ) -> dict:
         """Create file links on a work package.
 
-        Each item in file_infos should have: originId (str), name (str),
-        mimeType (str), createdAt (ISO str), lastModifiedAt (ISO str),
-        fileSize (int), originData (dict).
+        Args:
+            work_package_id: The work package ID
+            storage_id: The ID of the storage that holds the files
+            files: The ``originData`` of each file: ``id`` and ``name``, and
+                optionally ``mimeType``, ``createdAt`` and ``lastModifiedAt``
         """
-        elements = [
-            {
-                "_type": "FileLink",
-                "originData": f.get("originData", {}),
-                "storageUrl": f.get("storageUrl", ""),
-                "_links": {
-                    "storageUrl": {"href": f.get("storageUrl", "")},
-                    "storage": {"href": f"/api/v3/storages/{storage_id}"},
-                },
-                **{k: v for k, v in f.items() if k not in ("originData", "storageUrl")},
-            }
-            for f in file_infos
-        ]
+        links = {"storage": _link_to("storages", storage_id)}
+        elements = [{"originData": file, "_links": links} for file in files]
         payload = {"_type": "Collection", "_embedded": {"elements": elements}}
-        return await self._request(
+        result = await self._request(
             "POST", f"/work_packages/{work_package_id}/file_links", payload
         )
+        sent, stored = _values_by_file(files), _linked_file_data(result)
+        _verify_stored(
+            _linked_file_data(result),
+            {name: value for name, value in sent.items() if name.startswith("id ")},
+            "The list of file links",
+            "saved",
+        )
+        old_data = [
+            f"{name}: {_describe(stored.get(name))}"
+            for name, value in sent.items()
+            if not _is_stored(
+                value,
+                stored.get(name),
+                "DateTime"
+                if name.startswith(("createdAt ", "lastModifiedAt "))
+                else None,
+            )
+        ]
+        if old_data:
+            result["_notes"] = [
+                f"OpenProject shows other data than the call sent: "
+                f"{'; '.join(old_data)}. A file that was linked already keeps its "
+                f"link. OpenProject reads the data from the storage again when it "
+                f"lists the file links for a user who can read the file there."
+            ]
+        return result
 
     async def delete_file_link(self, file_link_id: int) -> bool:
         """Delete a file link by ID."""

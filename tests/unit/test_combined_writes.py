@@ -85,6 +85,11 @@ class FakeServer:
             "id": 1000 + (source if target == 42 else target),
             "type": data["type"],
             "lag": data.get("lag"),
+            "description": data.get("description"),
+            "_links": {
+                "from": {"href": f"/api/v3/work_packages/{source}"},
+                "to": {"href": f"/api/v3/work_packages/{target}"},
+            },
             "_embedded": {
                 "from": {"id": source, "subject": f"other {source}"},
                 "to": {"id": target, "subject": f"other {target}"},
@@ -425,7 +430,9 @@ async def test_create_answer_without_an_id_is_unknown_and_sends_no_relation(rela
     ids=str,
 )
 async def test_relation_with_unreadable_details_is_reported_as_created(answer):
-    server = FakeServer(relation=answer)
+    server = FakeServer(
+        relation=lambda key, data: {**FakeServer.relation(key, data), **answer}
+    )
     relations = [{"type": "blocks", "to_id": 12}, {"type": "follows", "to_id": 13}]
     text = await server.run(create_work_package, _create(relations=relations))
     assert "Work package #42 created successfully" in text
@@ -464,6 +471,31 @@ async def test_precedes_says_that_the_other_dates_can_move_and_names_none():
     assert "2027-02-04" not in text
     assert "2027-02-15" not in text
     assert "moved the dates of #42" not in text
+
+
+async def test_relation_that_lost_a_value_is_not_offered_again():
+    def relation(key, data):
+        answer = FakeServer.relation(key, data)
+        if FakeServer.ends(key, data) == (42, 12):
+            answer["lag"] = None
+            answer["_embedded"]["from"].update(dueDate="2027-03-17")
+        return answer
+
+    server = FakeServer(relation=relation)
+    relations = [
+        {"type": "follows", "to_id": 12, "lag": 2},
+        {"type": "blocks", "to_id": 13},
+    ]
+    text = await server.run(create_work_package, _create(relations=relations))
+    assert server.writes == [CREATE, RELATE, RELATE]
+    assert "Work package #42 was created. Do not repeat" in text.splitlines()[0]
+    assert "#42 follows #12: ❌" in text
+    assert "Relation #1012 was created, but OpenProject did not store every" in text
+    assert "lag: asked for 2, stored nothing" in text
+    assert "#42 blocks #13: other 13 (relation #1013)" in text
+    assert "**Due Date**: 2027-03-17" in text
+    assert _calls(text, "create_work_package_relation") == []
+    assert "✅" not in text
 
 
 async def test_unknown_follows_relation_warns_about_the_dates():

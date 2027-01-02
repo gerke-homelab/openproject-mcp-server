@@ -2,6 +2,7 @@
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
+from src.utils.dates import IsoTime
 from src.utils.formatting import format_error, format_failure, format_incomplete
 
 
@@ -47,14 +48,15 @@ async def list_reminders(work_package_id: int) -> str:
 )
 async def create_reminder(
     work_package_id: int,
-    remind_at: str,
+    remind_at: IsoTime,
     note: str | None = None,
 ) -> str:
     """Create a reminder on a work package for the current API user.
 
     Args:
         work_package_id: The work package ID
-        remind_at: ISO 8601 datetime when to remind (e.g. '2026-06-25T09:00:00Z')
+        remind_at: ISO 8601 datetime with its time zone when to remind
+            (e.g. '2026-06-25T09:00:00Z')
         note: Optional reminder note
 
     Returns:

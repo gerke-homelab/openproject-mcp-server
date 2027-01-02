@@ -95,7 +95,7 @@ async def test_get_reminders(client):
 
 @pytest.mark.asyncio
 async def test_create_reminder(client):
-    mock = {"id": 3, "remindAt": "2026-06-25T09:00:00Z"}
+    mock = {"id": 3, "remindAt": "2026-06-25T09:00:00.000Z", "note": "review"}
     with patch.object(client, "_request", new=AsyncMock(return_value=mock)) as req:
         result = await client.create_reminder(42, "2026-06-25T09:00:00Z", note="review")
         req.assert_called_once_with(

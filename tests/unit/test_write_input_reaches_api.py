@@ -252,6 +252,7 @@ async def test_null_clears_the_optional_fields_of_a_project():
             description=None,
             parent_id=None,
         ),
+        {"_links": {"status": {"href": None}, "parent": {"href": None}}},
     )
     assert writes[0][2] == {
         "lockVersion": 0,
@@ -278,7 +279,12 @@ async def test_project_value_that_is_not_stored_is_an_error(tool, model, require
     text, writes = await _run(
         tool,
         model(**required, status="finished", public=True),
-        {"name": "p", "identifier": "p", "public": False},
+        {
+            "name": "p",
+            "identifier": "p",
+            "public": False,
+            "_links": {"status": {"href": None}},
+        },
     )
     assert len(writes) == 1
     assert "Project #42 was" in text
@@ -296,6 +302,7 @@ async def test_project_value_that_is_not_stored_is_an_error(tool, model, require
             "On track",
         ),
         ({"href": None}, "not set"),
+        (None, "not visible to this user"),
     ],
 )
 async def test_read_tools_show_the_project_status(link, shown):
@@ -304,7 +311,7 @@ async def test_read_tools_show_the_project_status(link, shown):
         "name": "p",
         "active": True,
         "statusExplanation": {"raw": "all good"},
-        "_links": {"status": link},
+        "_links": {"status": link} if link else {},
     }
     listing = {"_embedded": {"elements": [project]}}
     detail, _ = await _run(get_project, 42, project)

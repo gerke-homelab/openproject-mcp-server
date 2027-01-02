@@ -13,6 +13,7 @@ from src.utils.formatting import (
     format_error,
     format_failure,
     format_incomplete,
+    format_notes,
     format_page_footer,
     format_project_list,
     format_project_status,
@@ -287,7 +288,7 @@ async def create_project(input: CreateProjectInput) -> str:
         text += f"**Public**: {'Yes' if result.get('public') else 'No'}\n"
         text += f"**Status**: {format_project_status(result)}\n"
 
-        return text
+        return text + format_notes(result)
 
     except Exception as e:
         return format_failure("create project", e)
@@ -350,7 +351,7 @@ async def add_subproject(input: AddSubprojectInput) -> str:
         text += f"**Public**: {'Yes' if result.get('public') else 'No'}\n"
         text += f"\n**Parent Project**: {parent_project.get('name', 'N/A')} (ID: #{input.parent_id})\n"
 
-        return text
+        return text + format_notes(result)
 
     except Exception as e:
         return format_failure("create subproject", e)
@@ -433,7 +434,7 @@ async def update_project(input: UpdateProjectInput) -> str:
         text += f"**Public**: {'Yes' if result.get('public') else 'No'}\n"
         text += f"**Status**: {format_project_status(result)}\n"
 
-        return text
+        return text + format_notes(result)
 
     except Exception as e:
         return format_failure("update project", e)

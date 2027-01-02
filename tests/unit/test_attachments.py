@@ -30,7 +30,7 @@ def _mock_client(method_responses: dict):
 
 async def test_upload_attachment_calls_upload_request():
     client = _make_client()
-    mock_response = {"id": 99, "fileName": "test.txt"}
+    mock_response = {"id": 99, "fileName": "test.txt", "fileSize": 5}
     with patch.object(
         client, "_upload_request", new=AsyncMock(return_value=mock_response)
     ) as mock_up:

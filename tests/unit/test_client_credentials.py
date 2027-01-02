@@ -53,6 +53,10 @@ async def test_an_upload_carries_the_users_token(openproject):
         return token
 
     client = OpenProjectClient(openproject.url, bearer_token=bearer)
+    openproject.resources["/work_packages/1/attachments"] = lambda _: {
+        "id": 1,
+        "fileSize": 1,
+    }
     openproject.callers.clear()
     await client.upload_attachment("work_packages", 1, b"x", "x.txt", "text/plain")
     assert openproject.callers == ["alice"]

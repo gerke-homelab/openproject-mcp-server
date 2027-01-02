@@ -2,7 +2,7 @@
 
 from datetime import date
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
@@ -11,6 +11,7 @@ from src.utils.formatting import (
     format_error,
     format_failure,
     format_incomplete,
+    format_notes,
     format_page_footer,
     format_success,
     validate_pagination,
@@ -33,7 +34,7 @@ class CreateUserInput(ToolInput):
             "instances — check your instance configuration."
         ),
     )
-    admin: bool = Field(False, description="Grant administrator privileges")
+    admin: bool | None = Field(None, description="Grant administrator privileges")
 
 
 class UpdateUserInput(ToolInput):
@@ -73,7 +74,7 @@ class UpdateMyPreferencesInput(ToolInput):
     """Input for updating the authenticated user's preferences."""
 
     time_zone: str | None = Field(
-        None, description="IANA timezone (e.g. 'America/New_York')", min_length=1
+        None, description="IANA timezone (e.g. 'America/New_York')"
     )
     warn_on_leaving_unsaved: bool | None = Field(
         None, description="Warn before leaving unsaved changes"
@@ -82,6 +83,16 @@ class UpdateMyPreferencesInput(ToolInput):
     pause_reminders: PauseRemindersInput | None = Field(
         None, description="Pause daily reminders for a range of days"
     )
+
+    @field_validator("time_zone")
+    @classmethod
+    def _require_a_name(cls, time_zone: str | None) -> str | None:
+        if time_zone is not None and not time_zone.strip():
+            raise ValueError(
+                "time_zone cannot be empty. Send an IANA name, for example "
+                "'Europe/Berlin', or omit it to keep the present time zone."
+            )
+        return time_zone
 
 
 @tracked_tool(tags={"read", "users", "users-read", "list_users"})
@@ -407,7 +418,7 @@ async def create_user(input: CreateUserInput) -> str:
         text += f"**Status**: {user.get('status', 'N/A')}\n"
         text += "\n⚠️ If no password was provided and your instance requires one, "
         text += "set it via Administration → Users → Edit before the user can log in."
-        return text
+        return text + format_notes(user)
 
     except Exception as e:
         if str(e).startswith("API Error 403"):
@@ -446,8 +457,9 @@ async def update_user(input: UpdateUserInput) -> str:
         text = format_success(f"User #{input.user_id} updated.\n\n")
         text += f"**Name**: {user.get('name', 'N/A')}\n"
         text += f"**Status**: {user.get('status', 'N/A')}\n"
-        text += f"**Admin**: {'Yes' if user.get('admin') else 'No'}\n"
-        return text
+        if "admin" in user:
+            text += f"**Admin**: {'Yes' if user['admin'] else 'No'}\n"
+        return text + format_notes(user)
 
     except Exception as e:
         if str(e).startswith("API Error 403"):
