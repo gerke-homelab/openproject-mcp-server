@@ -1,5 +1,69 @@
 # Changelog
 
+## [5.0.0](https://github.com/gerke-homelab/openproject-mcp-server/compare/v4.1.0...v5.0.0) (2027-01-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* **tools:** A failed tool call is an MCP error result (isError: true), and its text no longer begins with "❌ Error:".
+* **server:** offer write tools only after an opt-in (WP-934) ([#199](https://github.com/gerke-homelab/openproject-mcp-server/issues/199))
+* **tools:** tool results have no structuredContent; read the text content.
+* **tools:** pause_reminders takes an object in place of a boolean, update_my_preferences no longer accepts comment_sort_descending, and a null in update_project clears the field or is refused.
+* **tools:** update_activity no longer accepts "internal", and update_my_preferences no longer accepts "wants_newsletters".
+* **deps:** Python 3.10 is no longer supported.
+
+### Features
+
+* **deps:** require Python 3.11 and update all dependencies (WP-1917) ([#169](https://github.com/gerke-homelab/openproject-mcp-server/issues/169)) ([ff2926b](https://github.com/gerke-homelab/openproject-mcp-server/commit/ff2926b8d9d5f91d8baf194dd9af1a4647cb7bee))
+* **server:** offer write tools only after an opt-in (WP-934) ([#199](https://github.com/gerke-homelab/openproject-mcp-server/issues/199)) ([b47ca16](https://github.com/gerke-homelab/openproject-mcp-server/commit/b47ca16dfeda1294a301720027e77a10f73949d3))
+* **server:** serve remote users over HTTP with OAuth login (WP-2455) ([#185](https://github.com/gerke-homelab/openproject-mcp-server/issues/185)) ([547048c](https://github.com/gerke-homelab/openproject-mcp-server/commit/547048c249c699f663732d0c46eafe27ec04af86))
+* **tools:** brief on many work packages from one list (WP-1919) ([#191](https://github.com/gerke-homelab/openproject-mcp-server/issues/191)) ([ac62498](https://github.com/gerke-homelab/openproject-mcp-server/commit/ac62498a23f0442e58eb4744b50a792eae47ebe4))
+* **tools:** create with parent and relations, update with comment (WP-2962) ([#180](https://github.com/gerke-homelab/openproject-mcp-server/issues/180)) ([2cfc80a](https://github.com/gerke-homelab/openproject-mcp-server/commit/2cfc80a4b99503b25e65553ef8eeb50391888481))
+* **tools:** mark failed tool calls as MCP errors (WP-1722) ([#200](https://github.com/gerke-homelab/openproject-mcp-server/issues/200)) ([3fa8ff3](https://github.com/gerke-homelab/openproject-mcp-server/commit/3fa8ff332ef077c494def1f11b4814993c54b6bf))
+* **tools:** say what an empty search left out ([f5fcb7e](https://github.com/gerke-homelab/openproject-mcp-server/commit/f5fcb7eff449dde197bbd0f2b0546d27db5711fd))
+* **tools:** say what an empty search left out (WP-1919) ([#189](https://github.com/gerke-homelab/openproject-mcp-server/issues/189)) ([f5fcb7e](https://github.com/gerke-homelab/openproject-mcp-server/commit/f5fcb7eff449dde197bbd0f2b0546d27db5711fd))
+* **tools:** validate filter inputs and explain refused filters (WP-1012) ([#173](https://github.com/gerke-homelab/openproject-mcp-server/issues/173)) ([4569674](https://github.com/gerke-homelab/openproject-mcp-server/commit/45696746d98814238b903321d0192f2f16765828))
+
+
+### Bug Fixes
+
+* **api:** do not resend a write whose result is unknown (WP-2848) ([#176](https://github.com/gerke-homelab/openproject-mcp-server/issues/176)) ([374300b](https://github.com/gerke-homelab/openproject-mcp-server/commit/374300b5bcfc8268781af316f8bd566f9c125143))
+* **api:** name the open blocker when a close is refused (WP-1095) ([#168](https://github.com/gerke-homelab/openproject-mcp-server/issues/168)) ([6e914ae](https://github.com/gerke-homelab/openproject-mcp-server/commit/6e914aeccf6b6e89fb9836d240445bb7c8da1e51))
+* **api:** report lost values on every write (WP-918) ([#196](https://github.com/gerke-homelab/openproject-mcp-server/issues/196)) ([7f2fe82](https://github.com/gerke-homelab/openproject-mcp-server/commit/7f2fe82e9ce675a289fdd534f627730e47978ef6))
+* **api:** translate row offset to page number for pagination ([#59](https://github.com/gerke-homelab/openproject-mcp-server/issues/59)) ([f14bbe1](https://github.com/gerke-homelab/openproject-mcp-server/commit/f14bbe1c77fbdb508266df75022849e19744e3df))
+* **api:** verify TLS against the OS trust store ([#139](https://github.com/gerke-homelab/openproject-mcp-server/issues/139)) ([bb9abde](https://github.com/gerke-homelab/openproject-mcp-server/commit/bb9abdeadbab7f369a74158bf03687c6c4e84929))
+* **ci:** stop pr-title runs cancelling each other ([#141](https://github.com/gerke-homelab/openproject-mcp-server/issues/141)) ([3ed2dff](https://github.com/gerke-homelab/openproject-mcp-server/commit/3ed2dffbcfd41ca3450720232849ec8ae8c61066))
+* **config:** resolve the MCP server path from REPO_ROOT ([#138](https://github.com/gerke-homelab/openproject-mcp-server/issues/138)) ([ae6a07f](https://github.com/gerke-homelab/openproject-mcp-server/commit/ae6a07fa77094a37ed8602c24dbcc4015eb3dc4b))
+* **deps:** bump pygments past the GUID-regex ReDoS ([#87](https://github.com/gerke-homelab/openproject-mcp-server/issues/87)) ([4bb43f9](https://github.com/gerke-homelab/openproject-mcp-server/commit/4bb43f9557966d5780b03bebd964fcc65712bc43))
+* **deps:** fastmcp 4 and mcp 2 together ([#135](https://github.com/gerke-homelab/openproject-mcp-server/issues/135)) ([57b5a59](https://github.com/gerke-homelab/openproject-mcp-server/commit/57b5a59e6a91ccb1aab16a686e3ece96102612cf))
+* **deps:** rpds-py and beartype releases that run on Python 3.15 ([#133](https://github.com/gerke-homelab/openproject-mcp-server/issues/133)) ([c2d576b](https://github.com/gerke-homelab/openproject-mcp-server/commit/c2d576b640f2d7cf989a6eaa20cf6411bc854585))
+* **tools:** clear work package fields on explicit null (WP-1009) ([#170](https://github.com/gerke-homelab/openproject-mcp-server/issues/170)) ([3c52c91](https://github.com/gerke-homelab/openproject-mcp-server/commit/3c52c913562bccf557bf802dd2eeafd05cc1f071))
+* **tools:** count the last day and later-changed work in weekly reports (WP-2322) ([#179](https://github.com/gerke-homelab/openproject-mcp-server/issues/179)) ([4dfd3ff](https://github.com/gerke-homelab/openproject-mcp-server/commit/4dfd3ff0f1180c171c3b0d5c7cbfc4f305add4d1))
+* **tools:** name relation targets and stop cutting lists silently (WP-1916) ([#171](https://github.com/gerke-homelab/openproject-mcp-server/issues/171)) ([7560627](https://github.com/gerke-homelab/openproject-mcp-server/commit/75606275b100c83996e827b09bf51f56a5911f1d))
+* **tools:** refuse attachment content that is not base64 (WP-917) ([#198](https://github.com/gerke-homelab/openproject-mcp-server/issues/198)) ([75db800](https://github.com/gerke-homelab/openproject-mcp-server/commit/75db800fae46daa7ebdb5a43abe1f39f9c9aaa29))
+* **tools:** report a background delete only when it is done (WP-5990) ([#197](https://github.com/gerke-homelab/openproject-mcp-server/issues/197)) ([1dda7d6](https://github.com/gerke-homelab/openproject-mcp-server/commit/1dda7d64556e2a41142f248558696e49e75b9ce5))
+* **tools:** right order and closed state in work package lists (WP-7550) ([#194](https://github.com/gerke-homelab/openproject-mcp-server/issues/194)) ([758100c](https://github.com/gerke-homelab/openproject-mcp-server/commit/758100c924570129ba3173ec18732c9de7d7965c))
+* **tools:** send project status and reminder pause in the API's shape (WP-2323) ([#175](https://github.com/gerke-homelab/openproject-mcp-server/issues/175)) ([b3fdfb4](https://github.com/gerke-homelab/openproject-mcp-server/commit/b3fdfb4def7a30447b0aec3f07c5a6612738063c))
+* **tools:** stop writes that OpenProject drops silently (WP-918) ([#172](https://github.com/gerke-homelab/openproject-mcp-server/issues/172)) ([981a816](https://github.com/gerke-homelab/openproject-mcp-server/commit/981a816d21ccc7303567eaa84ae6fd8aa5e54aba))
+
+
+### Performance Improvements
+
+* **api:** end a hanging tool call after 50 s (WP-1919) ([#182](https://github.com/gerke-homelab/openproject-mcp-server/issues/182)) ([b627f32](https://github.com/gerke-homelab/openproject-mcp-server/commit/b627f32b45cb81f402dbeba5d6fc2d126ed36ec9))
+* **api:** read a saved query without its results (WP-1919) ([#186](https://github.com/gerke-homelab/openproject-mcp-server/issues/186)) ([a3a2ce9](https://github.com/gerke-homelab/openproject-mcp-server/commit/a3a2ce981dfce1745b226625feda84a360cd5a83))
+* **api:** read only the printed fields of work package lists ([cf26953](https://github.com/gerke-homelab/openproject-mcp-server/commit/cf2695361dd2d335739c2605c69d588bcc0cd11c))
+* **api:** read only the printed fields of work package lists (WP-1919) ([#190](https://github.com/gerke-homelab/openproject-mcp-server/issues/190)) ([cf26953](https://github.com/gerke-homelab/openproject-mcp-server/commit/cf2695361dd2d335739c2605c69d588bcc0cd11c))
+* **api:** send fewer requests and connections per tool call (WP-932) ([#181](https://github.com/gerke-homelab/openproject-mcp-server/issues/181)) ([56f44bf](https://github.com/gerke-homelab/openproject-mcp-server/commit/56f44bf8fd6c5bcaa7bcbe51323e326d429a55f8))
+* **tools:** answer a new comment without repeating it ([ae2c7e2](https://github.com/gerke-homelab/openproject-mcp-server/commit/ae2c7e2a728504d4fa96409471926c349109a5c1))
+* **tools:** answer a new comment without repeating it (WP-1919) ([#188](https://github.com/gerke-homelab/openproject-mcp-server/issues/188)) ([ae2c7e2](https://github.com/gerke-homelab/openproject-mcp-server/commit/ae2c7e2a728504d4fa96409471926c349109a5c1))
+* **tools:** send each tool result once, as plain text (WP-1919) ([#178](https://github.com/gerke-homelab/openproject-mcp-server/issues/178)) ([ea04771](https://github.com/gerke-homelab/openproject-mcp-server/commit/ea04771dd9e2fad8beb2fe8c81e11aa69140236d))
+* **tools:** shorten long comment histories in get_work_package (WP-1919) ([#177](https://github.com/gerke-homelab/openproject-mcp-server/issues/177)) ([ace4572](https://github.com/gerke-homelab/openproject-mcp-server/commit/ace45729441b9cf7069d52171a508a9ee1efb9a1))
+
+
+### Documentation
+
+* **docs:** compile packages at install, not at first start (WP-1919) ([#187](https://github.com/gerke-homelab/openproject-mcp-server/issues/187)) ([ba0c054](https://github.com/gerke-homelab/openproject-mcp-server/commit/ba0c05499bd6377778659fb592884fc3cc903842))
+
 ## [4.1.0](https://github.com/gerket/openproject-mcp-server/compare/v4.0.0...v4.1.0) (2026-06-27)
 
 
