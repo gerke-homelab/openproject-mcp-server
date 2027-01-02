@@ -107,7 +107,7 @@ async def main() -> None:
     section("Connection")
     try:
         info = await client.test_connection()
-        version = info.get("coreVersion") or info.get("instanceVersion") or "unknown"
+        version = info.get("coreVersion") or "unknown"
         ok(f"connected (version {version})")
     except Exception as e:
         fail(f"cannot connect: {e}")

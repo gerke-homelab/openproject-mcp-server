@@ -4,6 +4,7 @@ from fastmcp.exceptions import ToolError
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
+from src.utils.hal import link_target
 from src.utils.tool_errors import tool_errors
 
 
@@ -11,18 +12,22 @@ from src.utils.tool_errors import tool_errors
 async def test_connection() -> str:
     """Test the connection to the OpenProject API.
 
-    Returns connection status and instance version information.
+    Returns the user who is signed in, the instance name and its version.
     This is useful for validating your API credentials and server connectivity.
     """
     with tool_errors("connect to OpenProject"):
         client = get_client()
         result = await client.test_connection()
 
-        text = "✅ API connection successful!\n\n"
-        text += f"**Instance Version**: {result.get('instanceVersion', 'Unknown')}\n"
-        text += f"**Core Version**: {result.get('coreVersion', 'Unknown')}\n"
+        user = link_target(result, "user")
+        facts = {
+            "User": f"{user.title} (ID {user.id})" if user.title else None,
+            "Instance": result.get("instanceName"),
+            "Core Version": result.get("coreVersion"),
+        }
+        lines = [f"**{name}**: {value}\n" for name, value in facts.items() if value]
 
-        return text
+        return "✅ API connection successful!\n\n" + "".join(lines)
 
 
 @tracked_tool(tags={"read", "system", "system-read", "check_permissions"})

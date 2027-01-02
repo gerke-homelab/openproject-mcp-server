@@ -218,6 +218,7 @@ async def test_a_login_makes_tools_act_as_the_user(server):
     server.openproject.callers.clear()
     async with server.client(login) as client:
         assert await whoami(client) == "alice"
+        assert "**User**: alice" in await ask(client, "test_connection")
     assert set(server.openproject.callers) == {"alice"}
     assert "client-of-alice" in login.browser.consent_page
     assert "localhost" in login.browser.consent_page
