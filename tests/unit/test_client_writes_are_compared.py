@@ -48,30 +48,57 @@ def _is_write(node: ast.AST) -> bool:
     return node.func.attr == "_upload_request"
 
 
-def _is_comparison_of(answer: str | None, node: ast.AST, write: ast.AST) -> bool:
+def _is_comparison_of(answer: str, statement: ast.stmt) -> bool:
+    call = statement.value if isinstance(statement, ast.Expr) else None
     return (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "_verify_stored"
-        and bool(node.args)
+        isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Name)
+        and call.func.id == "_verify_stored"
+        and bool(call.args)
         and any(
             isinstance(part, ast.Name) and part.id == answer
-            for part in ast.walk(node.args[0])
+            for part in ast.walk(call.args[0])
         )
-        and node.lineno > write.lineno
     )
 
 
-def _answer_names(nodes: list[ast.AST]) -> dict[ast.AST, str]:
-    """Return the name that each awaited call is assigned to."""
-    names = {}
-    for node in nodes:
-        if not isinstance(node, ast.Assign | ast.AnnAssign | ast.NamedExpr):
-            continue
-        target = node.targets[0] if isinstance(node, ast.Assign) else node.target
-        if isinstance(node.value, ast.Await) and isinstance(target, ast.Name):
-            names[node.value.value] = target.id
-    return names
+def _loses(answer: str, statement: ast.stmt) -> bool:
+    """Tell whether a statement can leave the block or give the name a new value."""
+    return any(
+        isinstance(node, ast.Return | ast.Break | ast.Continue)
+        or (
+            isinstance(node, ast.Name)
+            and node.id == answer
+            and not isinstance(node.ctx, ast.Load)
+        )
+        for node in ast.walk(statement)
+    )
+
+
+def _compared_write(block: list[ast.stmt]) -> ast.Call | None:
+    """Return the write of the first statement if the block compares its answer."""
+    first = block[0]
+    if not isinstance(first, ast.Assign | ast.AnnAssign):
+        return None
+    target = first.targets[0] if isinstance(first, ast.Assign) else first.target
+    if not isinstance(first.value, ast.Await) or not isinstance(target, ast.Name):
+        return None
+    for statement in block[1:]:
+        if _is_comparison_of(target.id, statement):
+            return first.value.value
+        if _loses(target.id, statement):
+            return None
+    return None
+
+
+def _blocks(function: ast.AST) -> list[list[ast.stmt]]:
+    """Return each list of statements in a function, also the nested ones."""
+    return [
+        block
+        for node in ast.walk(function)
+        for _, block in ast.iter_fields(node)
+        if isinstance(block, list) and block and isinstance(block[0], ast.stmt)
+    ]
 
 
 def writes_not_compared(source: str) -> dict[str, int]:
@@ -81,12 +108,14 @@ def writes_not_compared(source: str) -> dict[str, int]:
     for function in ast.walk(ast.parse(source)):
         if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
             continue
-        nodes = list(ast.walk(function))
-        answers = _answer_names(nodes)
-        for write in filter(_is_write, nodes):
+        compared = [
+            _compared_write(block[start:])
+            for block in _blocks(function)
+            for start in range(len(block))
+        ]
+        for write in filter(_is_write, ast.walk(function)):
             is_write_found = True
-            answer = answers.get(write)
-            if not any(_is_comparison_of(answer, node, write) for node in nodes):
+            if write not in compared:
                 not_compared[function.name] = write.lineno
     assert is_write_found, (
         "No write found. If the request methods of the client have new names, "
@@ -106,7 +135,8 @@ def test_each_write_compares_the_answer_or_has_a_reason():
     assert not missing, (
         "These writes report success also when OpenProject did not store the "
         "values. Assign the answer to a name and call "
-        "_verify_stored(answer, payload, resource, outcome) before you return it. "
+        "_verify_stored(answer, payload, resource, outcome) in the same block, "
+        "before you return it or use the name again. "
         "Only if the answer cannot show the stored values, add the method to "
         f"NOT_COMPARED in {Path(__file__).name} with the reason:\n" + "\n".join(missing)
     )
@@ -143,6 +173,20 @@ def _method(body: str) -> str:
         '_verify_stored(second, payload, "Item", "created")',
         'result: dict = await self._request("POST", "/items", payload)\nreturn result',
         'if result := await self._request("POST", "/items", payload):\n    return result',
+        'result = await self._request("POST", "/items", payload)\nreturn result\n'
+        '_verify_stored(result, payload, "Item", "created")',
+        'result = await self._request("POST", "/items", payload)\n'
+        "if not payload:\n    return result\n"
+        '_verify_stored(result, payload, "Item", "created")',
+        'result = await self._request("POST", "/items", payload)\n'
+        'if payload:\n    _verify_stored(result, payload, "Item", "created")',
+        'result = await self._request("POST", "/items", payload)\n'
+        'result = await self._request("PATCH", "/items/1", payload)\n'
+        '_verify_stored(result, payload, "Item", "created")',
+        "for item in payload:\n"
+        '    result = await self._request("POST", "/items", item)\n'
+        "    if not item:\n        continue\n"
+        '    _verify_stored(result, item, "Item", "created")',
     ],
 )
 def test_write_without_a_comparison_is_found(body):
@@ -173,8 +217,12 @@ def test_call_that_stores_no_value_needs_no_comparison(body):
         '_verify_stored(result, payload, "Item", "created")',
         'result: dict = await self._request("POST", "/items", payload)\n'
         '_verify_stored(result, payload, "Item", "created")',
-        'if result := await self._request("POST", "/items", payload):\n'
-        '    _verify_stored(result, payload, "Item", "created")',
+        'result = await self._request("POST", "/items", payload)\n'
+        "stored = result.copy()\n"
+        '_verify_stored(result, payload, "Item", "created")',
+        "for item in payload:\n"
+        '    result = await self._request("POST", "/items", item)\n'
+        '    _verify_stored(result, item, "Item", "created")',
         'result = await self._request("POST", "/items", payload)\n'
         '_verify_stored(_seen_from(1, result), payload, "Item", "created")',
     ],
