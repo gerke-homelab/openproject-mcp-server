@@ -10,6 +10,7 @@ import re
 import socket
 import subprocess
 import sys
+import time
 from contextlib import asynccontextmanager
 from unittest.mock import patch
 
@@ -193,6 +194,59 @@ async def test_connection_leaves_a_write_the_time_for_its_answer(seconds, monkey
     assert 0 < connect_seconds <= OpenProjectClient._CONNECT_TIMEOUT
     left_for_the_answer = total - connect_seconds
     assert left_for_the_answer >= OpenProjectClient.MIN_WRITE_TIME - 0.001
+
+
+async def hang():
+    await asyncio.Event().wait()
+
+
+@pytest.mark.parametrize(("method", "seconds"), [("GET", 1), ("PATCH", 7)])
+async def test_login_that_hangs_ends_at_the_limit_and_sends_nothing(method, seconds):
+    async with openproject(lambda method, path: {"id": 1}) as (server, requests):
+        client = OpenProjectClient(server.base_url, bearer_token=hang)
+        error = await failure_of(client, method, "/items/1", seconds)
+    assert requests == []
+    assert not isinstance(error, UnconfirmedWriteError)
+    text = str(error)
+    assert f"{method} {server.base_url}/api/v3/items/1 was not sent" in text
+    assert "Earlier in this call: The login for OpenProject did not finish" in text
+    assert f"time limit of {seconds} s" in text
+    assert ("This request wrote nothing" in text) == (method == "PATCH")
+
+
+async def test_login_of_a_later_client_gets_only_the_time_that_is_left():
+    async def log_in():
+        return "token"
+
+    async with openproject(lambda method, path: {"id": 1}) as (server, requests):
+        first = OpenProjectClient(server.base_url, bearer_token=log_in)
+        later = OpenProjectClient(server.base_url, bearer_token=hang)
+        with time_limit(LONG_LIMIT), pytest.raises(Exception) as error:
+            await first._request("GET", "/items/1")
+            current_time_limit().end = time.monotonic() + 1
+            await asyncio.wait_for(later._request("GET", "/items/2"), SAFETY)
+    assert requests == ["GET /items/1"]
+    assert "items/2 was not sent" in str(error.value)
+    assert "time limit of 300 s for one tool call is used up" in str(error.value)
+
+
+async def test_cancel_during_the_login_is_not_an_expired_limit():
+    client = OpenProjectClient("http://op.test", bearer_token=hang)
+    with time_limit(LONG_LIMIT):
+        request = asyncio.create_task(client._request("PATCH", "/items/1", {}))
+        await asyncio.sleep(0)
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+
+
+async def test_timeout_of_the_login_itself_is_not_an_expired_limit():
+    async def give_up():
+        raise TimeoutError("the login gave up")
+
+    client = OpenProjectClient("http://op.test", bearer_token=give_up)
+    with time_limit(LONG_LIMIT), pytest.raises(TimeoutError, match="login gave up"):
+        await client._request("PATCH", "/items/1", {})
 
 
 @pytest.mark.parametrize("method", ["GET", "PATCH"])

@@ -712,7 +712,9 @@ class OpenProjectClient:
         logger.debug(f"API Request: {method} {safe_url}")
         limit = limit or current_time_limit()
         min_seconds = self.MIN_WRITE_TIME if is_write else 0.0
-        request_headers = await self._request_headers()
+        request_headers = await self._headers_in_time(
+            method, safe_url, is_write, limit, min_seconds
+        )
 
         async with (
             self._new_session(for_writes=True)
@@ -836,6 +838,33 @@ class OpenProjectClient:
                     f"retry {attempt}/{self._MAX_RETRIES - 1} in {delay:.1f}s"
                 )
                 await wait_before_repeat(delay)
+
+    async def _headers_in_time(
+        self,
+        method: str,
+        safe_url: str,
+        is_write: bool,
+        limit: TimeLimit,
+        min_seconds: float,
+    ) -> dict[str, str]:
+        """Return the headers, or raise if the login leaves no time for the request.
+
+        Over HTTP, the login asks the identity provider for a token.
+        """
+        start = time.monotonic()
+        seconds = limit.remaining() - min_seconds
+        if seconds <= 0:
+            raise self._too_late(method, safe_url, is_write, limit, "")
+        login_timer = asyncio.timeout(seconds)
+        try:
+            async with login_timer:
+                return await self._request_headers()
+        except TimeoutError:
+            if not login_timer.expired():
+                raise
+        took = describe_seconds(time.monotonic() - start)
+        limit.last_failure = f"The login for OpenProject did not finish in {took}."
+        raise self._too_late(method, safe_url, is_write, limit, "")
 
     def _too_late(
         self,
