@@ -4,11 +4,11 @@ import asyncio
 import json
 from typing import Any, ClassVar
 
-from pydantic import ConfigDict, Field, model_validator
+from pydantic import Field
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
-from src.tools.tool_input import ToolInput
+from src.tools.tool_input import ClearableInput, ToolInput
 from src.utils.formatting import (
     format_error,
     format_failure,
@@ -61,20 +61,11 @@ class CreateWorkPackageInput(ToolInput):
     )
 
 
-def _omit_null_defaults(schema: dict[str, Any]) -> None:
-    """Drop `default: null` from a schema in which null is not a no-op."""
-    for prop in schema["properties"].values():
-        if prop.get("default", ...) is None:
-            del prop["default"]
-
-
-class UpdateWorkPackageInput(ToolInput):
+class UpdateWorkPackageInput(ClearableInput):
     """Input model for updating work packages with validation.
 
     An omitted field keeps its value. An explicit null clears the field.
     """
-
-    model_config = ConfigDict(json_schema_extra=_omit_null_defaults)
 
     _NOT_CLEARABLE: ClassVar[tuple[str, ...]] = (
         "subject",
@@ -139,20 +130,6 @@ class UpdateWorkPackageInput(ToolInput):
             "bulk loads / migrations where the status is known-valid)."
         ),
     )
-
-    @model_validator(mode="after")
-    def _reject_null_for_required_fields(self) -> "UpdateWorkPackageInput":
-        nulls = [
-            name
-            for name in self._NOT_CLEARABLE
-            if name in self.model_fields_set and getattr(self, name) is None
-        ]
-        if nulls:
-            raise ValueError(
-                f"{', '.join(nulls)} cannot be null. Omit a field to keep its "
-                f"value; null clears a field, and these cannot be cleared."
-            )
-        return self
 
 
 @tracked_tool(

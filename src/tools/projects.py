@@ -1,21 +1,29 @@
 """Project management tools."""
 
 import json
-from typing import Any
+from typing import Any, ClassVar, Literal
 
 from pydantic import Field
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
-from src.tools.tool_input import ToolInput
+from src.tools.tool_input import ClearableInput, ToolInput
 from src.utils.formatting import (
     format_error,
+    format_failure,
     format_incomplete,
     format_page_footer,
     format_project_list,
+    format_project_status,
     format_success,
     validate_pagination,
 )
+
+ProjectStatus = Literal[
+    "on_track", "at_risk", "off_track", "not_started", "finished", "discontinued"
+]
+
+_IDENTIFIER_PATTERN = r"^[A-Za-z0-9_-]+$"
 
 
 @tracked_tool(tags={"read", "projects", "projects-read", "list_projects"})
@@ -98,9 +106,8 @@ def _format_project_hierarchy(projects: list) -> str:
     def format_tree(project, indent=0):
         prefix = "  " * indent
         text = f"{prefix}- **{project.get('name', 'Unnamed')}** (ID: {project.get('id')})\n"
-        text += (
-            f"{prefix}  Status: {'Active' if project.get('active') else 'Inactive'}\n"
-        )
+        text += f"{prefix}  Active: {'Yes' if project.get('active') else 'No'}\n"
+        text += f"{prefix}  Status: {format_project_status(project)}\n"
 
         # Add children
         children = parent_map.get(project.get("id"), [])
@@ -139,7 +146,11 @@ async def get_project(project_id: int) -> str:
         text = f"✅ Project #{project.get('id')}\n\n"
         text += f"**Name**: {project.get('name', 'Unknown')}\n"
         text += f"**Identifier**: {project.get('identifier', 'N/A')}\n"
-        text += f"**Status**: {'Active' if project.get('active') else 'Inactive'}\n"
+        text += f"**Active**: {'Yes' if project.get('active') else 'No'}\n"
+        text += f"**Status**: {format_project_status(project)}\n"
+        explanation = (project.get("statusExplanation") or {}).get("raw")
+        if explanation:
+            text += f"**Status explanation**: {explanation}\n"
         text += f"**Public**: {'Yes' if project.get('public') else 'No'}\n"
 
         if project.get("description"):
@@ -171,10 +182,12 @@ class CreateProjectInput(ToolInput):
         description="Project identifier (lowercase, no spaces)",
         min_length=1,
         max_length=100,
+        pattern=_IDENTIFIER_PATTERN,
     )
     description: str | None = Field(None, description="Project description")
     public: bool | None = Field(None, description="Whether project is public")
-    status: str | None = Field(None, description="Project status")
+    status: ProjectStatus | None = Field(None, description="Project status")
+    status_explanation: str | None = Field(None, description="Reason for the status")
     parent_id: int | None = Field(
         None, description="Parent project ID for sub-projects", gt=0
     )
@@ -190,25 +203,41 @@ class AddSubprojectInput(ToolInput):
         description="Subproject identifier (lowercase, no spaces)",
         min_length=1,
         max_length=100,
+        pattern=_IDENTIFIER_PATTERN,
     )
     description: str | None = Field(None, description="Subproject description")
     public: bool | None = Field(None, description="Whether subproject is public")
 
 
-class UpdateProjectInput(ToolInput):
+class UpdateProjectInput(ClearableInput):
     """Input model for updating projects."""
+
+    _NOT_CLEARABLE: ClassVar[tuple[str, ...]] = ("name", "identifier", "public")
 
     project_id: int = Field(..., description="Project ID to update", gt=0)
     name: str | None = Field(
         None, description="New project name", min_length=1, max_length=255
     )
     identifier: str | None = Field(
-        None, description="New project identifier", min_length=1, max_length=100
+        None,
+        description="New project identifier",
+        min_length=1,
+        max_length=100,
+        pattern=_IDENTIFIER_PATTERN,
     )
-    description: str | None = Field(None, description="New project description")
+    description: str | None = Field(
+        None, description="New project description; null clears it"
+    )
     public: bool | None = Field(None, description="Whether project is public")
-    status: str | None = Field(None, description="New project status")
-    parent_id: int | None = Field(None, description="New parent project ID", gt=0)
+    status: ProjectStatus | None = Field(
+        None, description="New project status; null clears it"
+    )
+    status_explanation: str | None = Field(
+        None, description="Reason for the status; null clears it"
+    )
+    parent_id: int | None = Field(
+        None, description="New parent project ID; null makes it top-level", gt=0
+    )
 
 
 @tracked_tool(tags={"write", "projects", "projects-write", "admin", "create_project"})
@@ -243,6 +272,8 @@ async def create_project(input: CreateProjectInput) -> str:
             data["public"] = input.public
         if input.status is not None:
             data["status"] = input.status
+        if input.status_explanation is not None:
+            data["status_explanation"] = input.status_explanation
         if input.parent_id is not None:
             data["parent_id"] = input.parent_id
 
@@ -253,12 +284,12 @@ async def create_project(input: CreateProjectInput) -> str:
         text += f"**ID**: #{result.get('id', 'N/A')}\n"
         text += f"**Identifier**: {result.get('identifier', 'N/A')}\n"
         text += f"**Public**: {'Yes' if result.get('public') else 'No'}\n"
-        text += f"**Status**: {result.get('status', 'N/A')}\n"
+        text += f"**Status**: {format_project_status(result)}\n"
 
         return text
 
     except Exception as e:
-        return format_error(f"Failed to create project: {e!s}")
+        return format_failure("create project", e)
 
 
 @tracked_tool(tags={"write", "projects", "projects-write", "add_subproject"})
@@ -321,7 +352,7 @@ async def add_subproject(input: AddSubprojectInput) -> str:
         return text
 
     except Exception as e:
-        return format_error(f"Failed to create subproject: {e!s}")
+        return format_failure("create subproject", e)
 
 
 @tracked_tool(tags={"read", "projects", "projects-read", "get_subprojects"})
@@ -365,7 +396,8 @@ async def get_subprojects(parent_id: int) -> str:
             text += f"{idx}. **{proj.get('name', 'Unknown')}**\n"
             text += f"   - ID: #{proj.get('id', 'N/A')}\n"
             text += f"   - Identifier: {proj.get('identifier', 'N/A')}\n"
-            text += f"   - Status: {'Active' if proj.get('active') else 'Inactive'}\n"
+            text += f"   - Active: {'Yes' if proj.get('active') else 'No'}\n"
+            text += f"   - Status: {format_project_status(proj)}\n"
             text += f"   - Public: {'Yes' if proj.get('public') else 'No'}\n"
             text += "\n"
         text += format_incomplete(result)
@@ -389,20 +421,7 @@ async def update_project(input: UpdateProjectInput) -> str:
     try:
         client = get_client()
 
-        update_data: dict[str, Any] = {}
-
-        if input.name is not None:
-            update_data["name"] = input.name
-        if input.identifier is not None:
-            update_data["identifier"] = input.identifier
-        if input.description is not None:
-            update_data["description"] = input.description
-        if input.public is not None:
-            update_data["public"] = input.public
-        if input.status is not None:
-            update_data["status"] = input.status
-        if input.parent_id is not None:
-            update_data["parent_id"] = input.parent_id
+        update_data = input.model_dump(exclude_unset=True, exclude={"project_id"})
 
         if not update_data:
             return format_error("No fields provided to update")
@@ -413,12 +432,12 @@ async def update_project(input: UpdateProjectInput) -> str:
         text += f"**Name**: {result.get('name', 'N/A')}\n"
         text += f"**Identifier**: {result.get('identifier', 'N/A')}\n"
         text += f"**Public**: {'Yes' if result.get('public') else 'No'}\n"
-        text += f"**Status**: {result.get('status', 'N/A')}\n"
+        text += f"**Status**: {format_project_status(result)}\n"
 
         return text
 
     except Exception as e:
-        return format_error(f"Failed to update project: {e!s}")
+        return format_failure("update project", e)
 
 
 @tracked_tool(tags={"write", "projects", "projects-write", "admin", "delete_project"})

@@ -18,6 +18,7 @@ __all__ = [
     "format_news_list",
     "format_page_footer",
     "format_project_list",
+    "format_project_status",
     "format_relation",
     "format_relation_for",
     "format_success",
@@ -102,6 +103,11 @@ def format_relation_for(rel: dict[str, Any], work_package_id: int) -> str:
     return text
 
 
+def format_project_status(project: dict) -> str:
+    """Return the name of the project status, or "not set"."""
+    return (project.get("_links", {}).get("status") or {}).get("title") or "not set"
+
+
 def format_project_list(projects: list[dict]) -> str:
     """Format project list with consistent styling.
 
@@ -117,7 +123,8 @@ def format_project_list(projects: list[dict]) -> str:
     text = f"✅ Found {len(projects)} project(s):\n\n"
     for project in projects:
         text += f"- **{project.get('name', 'Unnamed')}** (ID: {project.get('id')})\n"
-        text += f"  Status: {'Active' if project.get('active') else 'Inactive'}\n"
+        text += f"  Active: {'Yes' if project.get('active') else 'No'}\n"
+        text += f"  Status: {format_project_status(project)}\n"
         if project.get("description"):
             desc = project.get("description", {})
             if isinstance(desc, dict):
