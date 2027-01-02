@@ -5,6 +5,7 @@ from src.tool_registry import tracked_tool
 from src.utils.formatting import (
     format_error,
     format_failure,
+    format_page_footer,
     format_success,
     format_work_package_list,
     validate_pagination,
@@ -121,14 +122,7 @@ async def list_work_package_children(
         text = f"✅ **Children of Work Package #{work_package_id}:**\n\n"
         text += format_work_package_list(children)
 
-        # Add pagination info (children is non-empty here; guard the next-page hint
-        # so we don't advertise an offset that would return an empty page).
-        if total > page_size:
-            start = offset + 1
-            end = offset + len(children)
-            text += f"\n📄 **Pagination**: Showing {start}-{end} of {total} total\n"
-            if end < total:
-                text += f"   Use `offset={offset + page_size}` to see next page\n"
+        text += format_page_footer(offset, page_size, len(children), total)
 
         return text
 

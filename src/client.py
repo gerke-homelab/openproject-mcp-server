@@ -32,6 +32,10 @@ __version__ = "3.0.0"
 _CUSTOM_FIELD_KEY = re.compile(r"^customField\d+$")
 
 
+_PAGE_SIZE = 1000
+_COLLECTION_LIMIT = 5000
+
+
 def _offset_to_page(offset: int | None, page_size: int | None) -> int | None:
     """Translate a caller-supplied row offset into OpenProject's page number.
 
@@ -551,30 +555,73 @@ class OpenProjectClient:
         logger.info("Testing API connection...")
         return await self._request("GET", "")
 
-    async def get_projects(self, filters: str | None = None) -> dict:
+    async def _get_collection(
+        self,
+        endpoint: str,
+        filters: str | None = None,
+        offset: int | None = None,
+        page_size: int | None = None,
+    ) -> dict:
+        """
+        Read one page of a paged collection, or all of it without ``page_size``.
+
+        The server lowers ``pageSize`` to its own maximum, so the pages are read
+        until ``total`` elements are present. Reading stops at
+        ``_COLLECTION_LIMIT`` elements; ``total`` is then higher than ``count``.
+
+        Args:
+            endpoint: Collection path without a query string
+            filters: Optional JSON-encoded filter string
+            offset: Row that the page starts at
+            page_size: Rows in the page; without it all pages are read
+
+        Returns:
+            Dict: One collection response that holds the elements read
+        """
+        query = f"pageSize={page_size or _PAGE_SIZE}"
+        if filters:
+            query = f"filters={quote(filters)}&{query}"
+        if page_size:
+            page = _offset_to_page(offset or 0, page_size)
+            return await self._request("GET", f"{endpoint}?{query}&offset={page}")
+
+        elements: list[dict] = []
+        page = 1
+        while True:
+            result = await self._request("GET", f"{endpoint}?{query}&offset={page}")
+            batch = result.get("_embedded", {}).get("elements", [])
+            elements.extend(batch)
+            total = result.get("total", len(elements))
+            if not batch or len(elements) >= min(total, _COLLECTION_LIMIT):
+                break
+            page += 1
+
+        elements = elements[:_COLLECTION_LIMIT]
+        return {
+            **result,
+            "total": total,
+            "count": len(elements),
+            "_embedded": {"elements": elements},
+        }
+
+    async def get_projects(
+        self,
+        filters: str | None = None,
+        offset: int | None = None,
+        page_size: int | None = None,
+    ) -> dict:
         """
         Retrieve all projects.
 
         Args:
             filters: Optional JSON-encoded filter string
+            offset: Row that the page starts at
+            page_size: Rows in the page; without it all pages are read
 
         Returns:
             Dict: API response containing projects
         """
-        endpoint = "/projects"
-        if filters:
-            encoded_filters = quote(filters)
-            endpoint += f"?filters={encoded_filters}"
-
-        result = await self._request("GET", endpoint)
-
-        # Ensure proper response structure
-        if "_embedded" not in result:
-            result["_embedded"] = {"elements": []}
-        elif "elements" not in result.get("_embedded", {}):
-            result["_embedded"]["elements"] = []
-
-        return result
+        return await self._get_collection("/projects", filters, offset, page_size)
 
     async def get_work_packages(
         self,
@@ -727,30 +774,24 @@ class OpenProjectClient:
 
         return result
 
-    async def get_users(self, filters: str | None = None) -> dict:
+    async def get_users(
+        self,
+        filters: str | None = None,
+        offset: int | None = None,
+        page_size: int | None = None,
+    ) -> dict:
         """
         Retrieve users.
 
         Args:
             filters: Optional JSON-encoded filter string
+            offset: Row that the page starts at
+            page_size: Rows in the page; without it all pages are read
 
         Returns:
             Dict: API response containing users
         """
-        endpoint = "/users"
-        if filters:
-            encoded_filters = quote(filters)
-            endpoint += f"?filters={encoded_filters}"
-
-        result = await self._request("GET", endpoint)
-
-        # Ensure proper response structure
-        if "_embedded" not in result:
-            result["_embedded"] = {"elements": []}
-        elif "elements" not in result.get("_embedded", {}):
-            result["_embedded"]["elements"] = []
-
-        return result
+        return await self._get_collection("/users", filters, offset, page_size)
 
     async def get_user(self, user_id: int) -> dict:
         """
@@ -765,7 +806,11 @@ class OpenProjectClient:
         return await self._request("GET", f"/users/{user_id}")
 
     async def get_memberships(
-        self, project_id: int | None = None, user_id: int | None = None
+        self,
+        project_id: int | None = None,
+        user_id: int | None = None,
+        offset: int | None = None,
+        page_size: int | None = None,
     ) -> dict:
         """
         Retrieve memberships.
@@ -773,32 +818,21 @@ class OpenProjectClient:
         Args:
             project_id: Optional project ID to filter memberships by project
             user_id: Optional user ID to filter memberships by user
+            offset: Row that the page starts at
+            page_size: Rows in the page; without it all pages are read
 
         Returns:
             Dict: API response containing memberships
         """
-        endpoint = "/memberships"
-
-        # Use filters instead of path-based filtering for better compatibility
         filters = []
         if project_id:
             filters.append({"project": {"operator": "=", "values": [project_id]}})
         if user_id:
             filters.append({"principal": {"operator": "=", "values": [str(user_id)]}})
 
-        if filters:
-            filter_string = quote(json.dumps(filters))
-            endpoint += f"?filters={filter_string}"
-
-        result = await self._request("GET", endpoint)
-
-        # Ensure proper response structure
-        if "_embedded" not in result:
-            result["_embedded"] = {"elements": []}
-        elif "elements" not in result.get("_embedded", {}):
-            result["_embedded"]["elements"] = []
-
-        return result
+        return await self._get_collection(
+            "/memberships", json.dumps(filters) if filters else None, offset, page_size
+        )
 
     async def get_statuses(self) -> dict:
         """
@@ -1108,30 +1142,24 @@ class OpenProjectClient:
 
         return result
 
-    async def get_time_entries(self, filters: str | None = None) -> dict:
+    async def get_time_entries(
+        self,
+        filters: str | None = None,
+        offset: int | None = None,
+        page_size: int | None = None,
+    ) -> dict:
         """
         Retrieve time entries.
 
         Args:
             filters: Optional JSON-encoded filter string
+            offset: Row that the page starts at
+            page_size: Rows in the page; without it all pages are read
 
         Returns:
             Dict: API response containing time entries
         """
-        endpoint = "/time_entries"
-        if filters:
-            encoded_filters = quote(filters)
-            endpoint += f"?filters={encoded_filters}"
-
-        result = await self._request("GET", endpoint)
-
-        # Ensure proper response structure
-        if "_embedded" not in result:
-            result["_embedded"] = {"elements": []}
-        elif "elements" not in result.get("_embedded", {}):
-            result["_embedded"]["elements"] = []
-
-        return result
+        return await self._get_collection("/time_entries", filters, offset, page_size)
 
     async def create_time_entry(self, data: dict) -> dict:
         """
@@ -1669,20 +1697,7 @@ class OpenProjectClient:
         Returns:
             Dict: API response containing relations
         """
-        endpoint = "/relations"
-        if filters:
-            encoded_filters = quote(filters)
-            endpoint += f"?filters={encoded_filters}"
-
-        result = await self._request("GET", endpoint)
-
-        # Ensure proper response structure
-        if "_embedded" not in result:
-            result["_embedded"] = {"elements": []}
-        elif "elements" not in result.get("_embedded", {}):
-            result["_embedded"]["elements"] = []
-
-        return result
+        return await self._get_collection("/relations", filters)
 
     async def update_work_package_relation(self, relation_id: int, data: dict) -> dict:
         """
@@ -1889,9 +1904,11 @@ class OpenProjectClient:
         """
         return await self._request("GET", f"/wiki_pages/{wiki_page_id}")
 
-    async def get_groups(self) -> dict:
+    async def get_groups(
+        self, offset: int | None = None, page_size: int | None = None
+    ) -> dict:
         """List all groups in the OpenProject instance."""
-        return await self._request("GET", "/groups")
+        return await self._get_collection("/groups", None, offset, page_size)
 
     async def get_group(self, group_id: int) -> dict:
         """Get a specific group by ID."""
@@ -2056,10 +2073,18 @@ class OpenProjectClient:
         """List users watching a work package."""
         return await self._request("GET", f"/work_packages/{work_package_id}/watchers")
 
-    async def get_available_watchers(self, work_package_id: int) -> dict:
+    async def get_available_watchers(
+        self,
+        work_package_id: int,
+        offset: int | None = None,
+        page_size: int | None = None,
+    ) -> dict:
         """List users eligible to watch a work package (project members)."""
-        return await self._request(
-            "GET", f"/work_packages/{work_package_id}/available_watchers"
+        return await self._get_collection(
+            f"/work_packages/{work_package_id}/available_watchers",
+            None,
+            offset,
+            page_size,
         )
 
     async def add_watcher(self, work_package_id: int, user_id: int) -> bool:
@@ -2252,29 +2277,42 @@ class OpenProjectClient:
             payload["admin"] = data["admin"]
         return await self._request("PATCH", f"/users/{user_id}", payload)
 
-    async def get_principals(self, project_id: int | None = None) -> dict:
+    async def get_principals(
+        self,
+        project_id: int | None = None,
+        offset: int | None = None,
+        page_size: int | None = None,
+    ) -> dict:
         """List principals (users + groups + placeholder users).
 
         Optionally scoped to a project's available assignees context.
         """
+        filters = None
         if project_id is not None:
-            from urllib.parse import quote
-
-            filters = quote(
-                json.dumps([{"member": {"operator": "=", "values": [str(project_id)]}}])
+            filters = json.dumps(
+                [{"member": {"operator": "=", "values": [str(project_id)]}}]
             )
-            return await self._request("GET", f"/principals?filters={filters}")
-        return await self._request("GET", "/principals")
+        return await self._get_collection("/principals", filters, offset, page_size)
 
-    async def get_placeholder_users(self, filters: str | None = None) -> dict:
+    async def get_principals_by_id(self, principal_ids: list[str]) -> dict:
+        """Look up principals, active or locked, in one request.
+
+        The API refuses the whole request when one ID is not visible, and leaves
+        out the built-in system users.
+        """
+        filters = json.dumps([{"id": {"operator": "=", "values": principal_ids}}])
+        return await self._get_collection("/principals", filters)
+
+    async def get_placeholder_users(
+        self,
+        filters: str | None = None,
+        offset: int | None = None,
+        page_size: int | None = None,
+    ) -> dict:
         """List placeholder users."""
-        if filters:
-            from urllib.parse import quote as _quote
-
-            return await self._request(
-                "GET", f"/placeholder_users?filters={_quote(filters)}"
-            )
-        return await self._request("GET", "/placeholder_users")
+        return await self._get_collection(
+            "/placeholder_users", filters, offset, page_size
+        )
 
     async def get_placeholder_user(self, placeholder_id: int) -> dict:
         """Get a single placeholder user by ID."""
@@ -2323,13 +2361,14 @@ class OpenProjectClient:
 
     # ── Phase F: documents ──────────────────────────────────────────────────
 
-    async def get_documents(self, filters: str | None = None) -> dict:
+    async def get_documents(
+        self,
+        filters: str | None = None,
+        offset: int | None = None,
+        page_size: int | None = None,
+    ) -> dict:
         """List documents. No POST endpoint exists in v3 (creation is form-only)."""
-        if filters:
-            from urllib.parse import quote as _q
-
-            return await self._request("GET", f"/documents?filters={_q(filters)}")
-        return await self._request("GET", "/documents")
+        return await self._get_collection("/documents", filters, offset, page_size)
 
     async def get_document(self, document_id: int) -> dict:
         """Get a document by ID."""
@@ -2377,8 +2416,8 @@ class OpenProjectClient:
 
     async def get_work_package_file_links(self, work_package_id: int) -> dict:
         """List file links attached to a work package."""
-        return await self._request(
-            "GET", f"/work_packages/{work_package_id}/file_links"
+        return await self._get_collection(
+            f"/work_packages/{work_package_id}/file_links"
         )
 
     async def get_file_link(self, file_link_id: int) -> dict:
@@ -2429,9 +2468,11 @@ class OpenProjectClient:
 
     # ── Phase G: views ──────────────────────────────────────────────────────
 
-    async def get_views(self) -> dict:
+    async def get_views(
+        self, offset: int | None = None, page_size: int | None = None
+    ) -> dict:
         """List all saved views."""
-        return await self._request("GET", "/views")
+        return await self._get_collection("/views", None, offset, page_size)
 
     async def get_view(self, view_id: int) -> dict:
         """Get a single view by ID."""

@@ -30,7 +30,9 @@ async def test_get_available_watchers(client):
     mock = {"_embedded": {"elements": []}}
     with patch.object(client, "_request", new=AsyncMock(return_value=mock)) as req:
         await client.get_available_watchers(42)
-        req.assert_called_once_with("GET", "/work_packages/42/available_watchers")
+        req.assert_called_once_with(
+            "GET", "/work_packages/42/available_watchers?pageSize=1000&offset=1"
+        )
 
 
 @pytest.mark.asyncio

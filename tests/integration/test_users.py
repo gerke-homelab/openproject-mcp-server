@@ -99,3 +99,27 @@ async def test_create_and_update_user(
             await client.update_user(uid, {"status": "locked"})
         except Exception:
             pass
+
+
+async def test_list_user_projects_tool_names_each_project(
+    client: OpenProjectClient, project_id: int
+) -> None:
+    from src.tools.users import list_user_projects
+
+    result = await client.get_memberships(project_id=project_id)
+    membership = result["_embedded"]["elements"][0]["_links"]
+    user_id = int(membership["principal"]["href"].rsplit("/", 1)[-1])
+    shown = await list_user_projects(user_id)
+    assert f"**{membership['project']['title']}** (ID: {project_id})" in shown
+    assert membership["roles"][0]["title"] in shown
+
+
+async def test_one_request_names_active_and_locked_users(
+    client: OpenProjectClient,
+) -> None:
+    users = (await client.get_users())["_embedded"]["elements"]
+    if not any(u["status"] == "locked" for u in users):
+        pytest.skip("No locked user on this instance")
+    found = await client.get_principals_by_id([str(u["id"]) for u in users])
+    names = {p["id"]: p["name"] for p in found["_embedded"]["elements"]}
+    assert names == {u["id"]: u["name"] for u in users}

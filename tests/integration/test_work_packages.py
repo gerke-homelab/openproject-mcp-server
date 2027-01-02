@@ -13,7 +13,7 @@ from src.tools.work_packages import (
     unassign_work_package,
     update_work_package,
 )
-from tests.integration.conftest import extract_elements
+from tests.integration.conftest import extract_elements, find_page
 
 pytestmark = pytest.mark.integration
 
@@ -490,6 +490,31 @@ async def test_long_text_custom_field_bare_string(
         assert cf.get("raw") == "set on empty field via bare string", cf
     finally:
         await client.delete_work_package(blank_id)
+
+
+async def test_read_tools_name_authors_and_unset_fields(
+    client: OpenProjectClient, fresh_wp: int, project_id: int, current_user_id: int
+) -> None:
+    from src.tools.watchers import get_activity
+    from src.tools.work_packages import (
+        get_work_package,
+        list_work_package_activities,
+        list_work_packages,
+    )
+
+    name = (await client.get_user(current_user_id))["name"]
+    comment = await client.add_work_package_comment(fresh_wp, "integration comment")
+
+    detail = await get_work_package(fresh_wp)
+    assert f"**{name}** (" in detail
+    assert "'format'" not in detail
+    assert f"By: {name}" in await list_work_package_activities(fresh_wp)
+    assert f"**Author**: {name}" in await get_activity(comment["id"])
+
+    heading = f" #{fresh_wp}: "
+    page = await find_page(list_work_packages, heading, project_id=project_id)
+    entry = page.split(heading, 1)[1].split("###", 1)[0]
+    assert "Assignee: Unassigned" in entry
 
 
 async def _subject_exists(client: OpenProjectClient, subject: str) -> bool:

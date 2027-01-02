@@ -7,7 +7,12 @@ but cannot authenticate. They have no email or login — only a name.
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
-from src.utils.formatting import format_error, format_success
+from src.utils.formatting import (
+    format_error,
+    format_page_footer,
+    format_success,
+    validate_pagination,
+)
 
 
 @tracked_tool(
@@ -18,26 +23,37 @@ from src.utils.formatting import format_error, format_success
         "list_placeholder_users",
     }
 )
-async def list_placeholder_users() -> str:
+async def list_placeholder_users(offset: int = 0, page_size: int = 20) -> str:
     """List all placeholder users in the OpenProject instance.
 
     Placeholder users are non-login stub identities used for assignment
     when the real person is not a system user.
 
+    Args:
+        offset: Start row, a multiple of page_size
+        page_size: Rows, max 100
+
     Returns:
         List of placeholder users with their IDs and names
     """
     try:
+        if err := validate_pagination(offset, page_size):
+            return err
+
         client = get_client()
-        result = await client.get_placeholder_users()
+        result = await client.get_placeholder_users(offset=offset, page_size=page_size)
         users = result.get("_embedded", {}).get("elements", [])
+        total = result.get("total", len(users))
+        footer = format_page_footer(offset, page_size, len(users), total)
 
         if not users:
-            return "No placeholder users found."
+            return "No placeholder users found." + footer
 
-        text = f"✅ **Placeholder Users ({len(users)}):**\n\n"
+        text = f"✅ **Placeholder Users ({total}):**\n\n"
         for u in users:
             text += f"- **{u.get('name', 'Unnamed')}** (ID: {u.get('id', 'N/A')})\n"
+        text += footer
+
         return text
 
     except Exception as e:

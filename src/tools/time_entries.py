@@ -7,7 +7,14 @@ from pydantic import Field
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
-from src.utils.formatting import format_error, format_success
+from src.utils.formatting import (
+    duration_hours,
+    format_error,
+    format_page_footer,
+    format_success,
+    validate_pagination,
+)
+from src.utils.hal import link_target
 
 
 class CreateTimeEntryInput(ToolInput):
@@ -40,6 +47,8 @@ async def list_time_entries(
     user_id: int | None = None,
     from_date: str | None = None,
     to_date: str | None = None,
+    offset: int = 0,
+    page_size: int = 20,
 ) -> str:
     """List time entries with optional filters.
 
@@ -48,11 +57,16 @@ async def list_time_entries(
         user_id: Optional filter by user
         from_date: Optional start date (YYYY-MM-DD)
         to_date: Optional end date (YYYY-MM-DD)
+        offset: Start row, a multiple of page_size
+        page_size: Rows, max 100
 
     Returns:
-        List of time entries
+        One page of time entries, and the total hours of all matching entries
     """
     try:
+        if err := validate_pagination(offset, page_size):
+            return err
+
         client = get_client()
 
         import json
@@ -71,35 +85,48 @@ async def list_time_entries(
 
         filters_json = json.dumps(filters) if filters else None
 
-        result = await client.get_time_entries(filters_json)
-        entries = result.get("_embedded", {}).get("elements", [])
+        result = await client.get_time_entries(
+            filters_json, offset=offset, page_size=page_size
+        )
+        page = result.get("_embedded", {}).get("elements", [])
+        total = result.get("total", len(page))
 
-        if not entries:
+        if not total:
             return "No time entries found."
 
-        text = f"✅ **Found {len(entries)} time entr{'y' if len(entries) == 1 else 'ies'}:**\n\n"
-        total_hours = 0
+        entries = page
+        if len(page) < total:
+            everything = await client.get_time_entries(filters_json)
+            entries = everything.get("_embedded", {}).get("elements", [])
 
-        for entry in entries:
+        text = f"✅ **Found {total} time entr{'y' if total == 1 else 'ies'}:**\n\n"
+
+        for entry in page:
             text += f"**Time Entry #{entry.get('id', 'N/A')}**\n"
-            text += f"  Hours: {entry.get('hours', 0)}\n"
+            text += f"  Hours: {duration_hours(entry.get('hours')):g}\n"
             text += f"  Date: {entry.get('spentOn', 'N/A')}\n"
 
-            embedded = entry.get("_embedded", {})
-            if "workPackage" in embedded:
-                text += f"  Work Package: {embedded['workPackage'].get('subject', 'Unknown')}\n"
-            if "user" in embedded:
-                text += f"  User: {embedded['user'].get('name', 'Unknown')}\n"
-            if "activity" in embedded:
-                text += f"  Activity: {embedded['activity'].get('name', 'Unknown')}\n"
+            work_package = link_target(entry, "workPackage")
+            if work_package.id:
+                text += f"  Work Package: {work_package.label}\n"
+            if user := link_target(entry, "user").title:
+                text += f"  User: {user}\n"
+            if activity := link_target(entry, "activity").title:
+                text += f"  Activity: {activity}\n"
 
             if entry.get("comment", {}).get("raw"):
                 text += f"  Comment: {entry['comment']['raw']}\n"
 
-            total_hours += entry.get("hours", 0)
             text += "\n"
 
-        text += f"**Total Hours**: {total_hours}\n"
+        total_hours = sum(duration_hours(entry.get("hours")) for entry in entries)
+        counted = (
+            f"all {total}"
+            if len(entries) >= total
+            else f"only the first {len(entries)} of {total}"
+        )
+        text += f"**Total Hours**: {total_hours:g} ({counted} matching entries)\n"
+        text += format_page_footer(offset, page_size, len(page), total)
 
         return text
 
@@ -149,14 +176,14 @@ async def create_time_entry(input: CreateTimeEntryInput) -> str:
 
         text = format_success("Time entry created successfully!\n\n")
         text += f"**ID**: #{result.get('id', 'N/A')}\n"
-        text += f"**Hours**: {result.get('hours', 0)}\n"
+        text += f"**Hours**: {duration_hours(result.get('hours')):g}\n"
         text += f"**Date**: {result.get('spentOn', 'N/A')}\n"
 
-        embedded = result.get("_embedded", {})
-        if "workPackage" in embedded:
-            text += f"**Work Package**: {embedded['workPackage'].get('subject', 'Unknown')}\n"
-        if "activity" in embedded:
-            text += f"**Activity**: {embedded['activity'].get('name', 'Unknown')}\n"
+        work_package = link_target(result, "workPackage")
+        if work_package.id:
+            text += f"**Work Package**: {work_package.label}\n"
+        if activity := link_target(result, "activity").title:
+            text += f"**Activity**: {activity}\n"
 
         if result.get("comment", {}).get("raw"):
             text += f"**Comment**: {result['comment']['raw']}\n"
@@ -199,12 +226,11 @@ async def update_time_entry(input: UpdateTimeEntryInput) -> str:
         text = format_success(
             f"Time entry #{input.time_entry_id} updated successfully!\n\n"
         )
-        text += f"**Hours**: {result.get('hours', 0)}\n"
+        text += f"**Hours**: {duration_hours(result.get('hours')):g}\n"
         text += f"**Date**: {result.get('spentOn', 'N/A')}\n"
 
-        embedded = result.get("_embedded", {})
-        if "activity" in embedded:
-            text += f"**Activity**: {embedded['activity'].get('name', 'Unknown')}\n"
+        if activity := link_target(result, "activity").title:
+            text += f"**Activity**: {activity}\n"
 
         if result.get("comment", {}).get("raw"):
             text += f"**Comment**: {result['comment']['raw']}\n"

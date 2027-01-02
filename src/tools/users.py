@@ -5,7 +5,14 @@ from pydantic import Field
 from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
-from src.utils.formatting import format_error, format_success
+from src.utils.formatting import (
+    format_error,
+    format_incomplete,
+    format_page_footer,
+    format_success,
+    validate_pagination,
+)
+from src.utils.hal import link_target
 
 
 class CreateUserInput(ToolInput):
@@ -60,17 +67,27 @@ class UpdateMyPreferencesInput(ToolInput):
 
 
 @tracked_tool(tags={"read", "users", "users-read", "list_users"})
-async def list_users(name: str | None = None, status: str | None = None) -> str:
+async def list_users(
+    name: str | None = None,
+    status: str | None = None,
+    offset: int = 0,
+    page_size: int = 20,
+) -> str:
     """List users in OpenProject.
 
     Args:
         name: Optional name filter (searches for partial matches)
         status: Optional status filter (e.g., "active", "locked")
+        offset: Start row, a multiple of page_size
+        page_size: Rows, max 100
 
     Returns:
         List of users with their details
     """
     try:
+        if err := validate_pagination(offset, page_size):
+            return err
+
         client = get_client()
 
         filters = []
@@ -83,13 +100,17 @@ async def list_users(name: str | None = None, status: str | None = None) -> str:
 
         filters_json = json.dumps(filters) if filters else None
 
-        result = await client.get_users(filters_json)
+        result = await client.get_users(
+            filters_json, offset=offset, page_size=page_size
+        )
         users = result.get("_embedded", {}).get("elements", [])
+        total = result.get("total", len(users))
+        footer = format_page_footer(offset, page_size, len(users), total)
 
         if not users:
-            return "No users found."
+            return "No users found." + footer
 
-        text = f"✅ **Found {len(users)} user(s):**\n\n"
+        text = f"✅ **Found {total} user(s):**\n\n"
         for user in users:
             text += (
                 f"- **{user.get('name', 'Unknown')}** (ID: {user.get('id', 'N/A')})\n"
@@ -100,6 +121,7 @@ async def list_users(name: str | None = None, status: str | None = None) -> str:
             if user.get("admin"):
                 text += "  ✓ Administrator\n"
             text += "\n"
+        text += footer
 
         return text
 
@@ -239,6 +261,7 @@ async def list_project_members(project_id: int) -> str:
                 text += f"  Roles: {', '.join(role_names)}\n"
 
             text += "\n"
+        text += format_incomplete(result)
 
         return text
 
@@ -259,13 +282,7 @@ async def list_user_projects(user_id: int) -> str:
     try:
         client = get_client()
 
-        import json
-
-        filters = json.dumps(
-            [{"principal": {"operator": "=", "values": [str(user_id)]}}]
-        )
-
-        result = await client.get_memberships(filters)
+        result = await client.get_memberships(user_id=user_id)
         memberships = result.get("_embedded", {}).get("elements", [])
 
         if not memberships:
@@ -273,17 +290,18 @@ async def list_user_projects(user_id: int) -> str:
 
         text = f"✅ **Projects for User #{user_id} ({len(memberships)}):**\n\n"
         for member in memberships:
-            embedded = member.get("_embedded", {})
+            project = link_target(member, "project")
+            text += f"- **{project.title or 'Unknown'}** (ID: {project.id or 'N/A'})\n"
 
-            if "project" in embedded:
-                project_name = embedded["project"].get("name", "Unknown")
-                text += f"- **{project_name}**\n"
-
-            if "roles" in embedded:
-                roles = [r.get("name", "Unknown") for r in embedded["roles"]]
+            roles = [
+                r.get("title", "Unknown")
+                for r in member.get("_links", {}).get("roles", [])
+            ]
+            if roles:
                 text += f"  Roles: {', '.join(roles)}\n"
 
             text += "\n"
+        text += format_incomplete(result)
 
         return text
 
@@ -292,7 +310,9 @@ async def list_user_projects(user_id: int) -> str:
 
 
 @tracked_tool(tags={"read", "principals", "principals-read", "list_principals"})
-async def list_principals(project_id: int | None = None) -> str:
+async def list_principals(
+    project_id: int | None = None, offset: int = 0, page_size: int = 20
+) -> str:
     """List principals (users, groups, and placeholder users) in one call.
 
     More useful than separate list_users + list_groups calls when you need
@@ -300,22 +320,33 @@ async def list_principals(project_id: int | None = None) -> str:
 
     Args:
         project_id: Optional project ID to filter to project members only
+        offset: Start row, a multiple of page_size
+        page_size: Rows, max 100
 
     Returns:
         List of principals with their type, ID, and name
     """
     try:
+        if err := validate_pagination(offset, page_size):
+            return err
+
         client = get_client()
-        result = await client.get_principals(project_id)
+        result = await client.get_principals(
+            project_id, offset=offset, page_size=page_size
+        )
         principals = result.get("_embedded", {}).get("elements", [])
+        total = result.get("total", len(principals))
+        footer = format_page_footer(offset, page_size, len(principals), total)
 
         if not principals:
-            return "No principals found."
+            return "No principals found." + footer
 
-        text = f"✅ **Principals ({len(principals)}):**\n\n"
+        text = f"✅ **Principals ({total}):**\n\n"
         for p in principals:
             ptype = p.get("_type", "Unknown")
             text += f"- **{p.get('name', 'Unknown')}** (ID: {p.get('id', 'N/A')}, type: {ptype})\n"
+        text += footer
+
         return text
 
     except Exception as e:

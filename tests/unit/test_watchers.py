@@ -2,6 +2,8 @@
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from live_shapes import activity, collection
+
 
 def _mock_client(responses: dict) -> MagicMock:
     client = MagicMock()
@@ -60,20 +62,19 @@ async def test_remove_watcher():
         mock.remove_watcher.assert_called_once_with(42, 5)
 
 
-async def test_get_activity():
-    activity = {
-        "id": 7,
-        "comment": {"raw": "Fixed the bug.", "html": "<p>Fixed the bug.</p>"},
-        "createdAt": "2026-06-19T10:00:00Z",
-        "_links": {"user": {"title": "Tom Gerke"}},
-    }
-    mock = _mock_client({"get_activity": activity})
+async def test_get_activity_names_the_author():
+    mock = _mock_client(
+        {
+            "get_activity": activity(7, 5, "Fixed the bug."),
+            "get_principals_by_id": collection({"id": 5, "name": "Tom Gerke"}),
+        }
+    )
     with patch("src.tools.watchers.get_client", return_value=mock):
         from src.tools.watchers import get_activity
 
         result = await get_activity(activity_id=7)
         assert "Fixed the bug" in result
-        assert "Tom Gerke" in result
+        assert "**Author**: Tom Gerke" in result
 
 
 async def test_update_activity():
@@ -98,19 +99,3 @@ async def test_list_available_assignees():
 
         result = await list_available_assignees(work_package_id=42)
         assert "Tom Gerke" in result
-
-
-async def test_get_activity_author_fallback():
-    activity = {
-        "id": 8,
-        "comment": {"raw": "Fallback test.", "html": "<p>Fallback test.</p>"},
-        "createdAt": "2026-06-19T11:00:00Z",
-        "_links": {"author": {"title": "Admin User"}},
-    }
-    mock = _mock_client({"get_activity": activity})
-    with patch("src.tools.watchers.get_client", return_value=mock):
-        from src.tools.watchers import get_activity
-
-        result = await get_activity(activity_id=8)
-        assert "Admin User" in result
-        assert "Fallback test" in result

@@ -10,6 +10,8 @@ os.environ.setdefault("OPENPROJECT_API_KEY", "test-key")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from live_shapes import work_package
+
 from src.tools.hierarchy import (
     list_work_package_children,
     remove_work_package_parent,
@@ -38,15 +40,13 @@ async def test_list_work_package_children_results():
             return_value={
                 "_embedded": {
                     "elements": [
-                        {
-                            "id": 11,
-                            "subject": "Child task 1",
-                            "_embedded": {
-                                "type": {"name": "Task"},
-                                "status": {"name": "New"},
-                                "priority": {"name": "Normal"},
-                            },
-                        },
+                        work_package(
+                            11,
+                            "Child task 1",
+                            type_="Task",
+                            status="New",
+                            priority="Normal",
+                        ),
                     ]
                 },
                 "total": 1,

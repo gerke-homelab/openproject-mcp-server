@@ -10,12 +10,19 @@ os.environ.setdefault("OPENPROJECT_API_KEY", "test-key")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import pytest
+from live_shapes import collection, relation
+
 from src.tools.relations import (
     CreateRelationInput,
+    UpdateRelationInput,
     create_work_package_relation,
     delete_work_package_relation,
+    get_work_package_relation,
     list_work_package_relations,
+    update_work_package_relation,
 )
+from src.utils.formatting import format_relation, format_relation_for
 
 
 async def test_list_relations_empty():
@@ -32,57 +39,106 @@ async def test_list_relations_empty():
         print("✅ test_list_relations_empty passed")
 
 
-async def test_list_relations_results():
+async def test_list_states_each_relation_from_the_queried_side():
     with patch("src.tools.relations.get_client") as mock_get_client:
         mock_client = AsyncMock()
         mock_client.list_work_package_relations = AsyncMock(
-            return_value={
-                "_embedded": {
-                    "elements": [
-                        {
-                            "id": 77,
-                            "type": "relates",
-                            "_embedded": {
-                                "from": {"subject": "WP A", "id": 10},
-                                "to": {"subject": "WP B", "id": 11},
-                            },
-                        }
-                    ]
-                }
-            }
+            return_value=collection(
+                relation(71, "blocks", "blocked", (10, "Mine"), (11, "Downstream")),
+                relation(72, "blocks", "blocked", (12, "Gate"), (10, "Mine")),
+                relation(
+                    73, "follows", "precedes", (10, "Mine"), (13, "Before"), lag=2
+                ),
+                relation(74, "follows", "precedes", (14, "After"), (10, "Mine")),
+                relation(75, "includes", "partof", (15, "Whole"), (10, "Mine")),
+                relation(76, "requires", "required", (16, "User"), (10, "Mine")),
+                relation(77, "relates", "relates", (17, "Peer"), (10, "Mine")),
+            )
         )
         mock_get_client.return_value = mock_client
         result = await list_work_package_relations(10)
-        assert "77" in result, f"Expected relation ID in result, got: {result}"
-        assert "relates" in result, f"Expected relation type in result, got: {result}"
-        assert "✅" in result, f"Expected success emoji, got: {result}"
-        print("✅ test_list_relations_results passed")
+
+    lines = [line for line in result.splitlines() if line.startswith("- ")]
+    assert lines == [
+        "- blocks #11: Downstream (relation #71)",
+        "- blocked by #12: Gate (relation #72)",
+        "- follows #13: Before (relation #73, lag 2 days)",
+        "- precedes #14: After (relation #74)",
+        "- part of #15: Whole (relation #75)",
+        "- required by #16: User (relation #76)",
+        "- relates to #17: Peer (relation #77)",
+    ]
 
 
-async def test_create_relation():
+@pytest.mark.parametrize(
+    ("type_", "reverse_type", "from_side", "to_side"),
+    [
+        ("relates", "relates", "relates to", "relates to"),
+        ("duplicates", "duplicated", "duplicates", "duplicated by"),
+        ("duplicated", "duplicates", "duplicated by", "duplicates"),
+        ("blocks", "blocked", "blocks", "blocked by"),
+        ("blocked", "blocks", "blocked by", "blocks"),
+        ("precedes", "follows", "precedes", "follows"),
+        ("follows", "precedes", "follows", "precedes"),
+        ("includes", "partof", "includes", "part of"),
+        ("partof", "includes", "part of", "includes"),
+        ("requires", "required", "requires", "required by"),
+        ("required", "requires", "required by", "requires"),
+    ],
+)
+def test_each_relation_type_reads_correctly_from_both_ends(
+    type_, reverse_type, from_side, to_side
+):
+    rel = relation(70, type_, reverse_type, (10, "A"), (11, "B"))
+    assert format_relation_for(rel, 10) == f"- {from_side} #11: B (relation #70)\n"
+    assert format_relation_for(rel, 11) == f"- {to_side} #10: A (relation #70)\n"
+    assert f"**Meaning**: #10 {from_side} #11\n" in format_relation(rel)
+
+
+async def test_list_says_when_it_is_incomplete():
+    page = collection(relation(71, "blocks", "blocked", (10, "A"), (11, "B")))
     with patch("src.tools.relations.get_client") as mock_get_client:
         mock_client = AsyncMock()
-        mock_client.create_work_package_relation = AsyncMock(
-            return_value={
-                "id": 77,
-                "type": "relates",
-                "_embedded": {
-                    "from": {"subject": "WP A", "id": 10},
-                    "to": {"subject": "WP B", "id": 11},
-                },
-            }
+        mock_client.list_work_package_relations = AsyncMock(
+            return_value={**page, "total": 24}
         )
         mock_get_client.return_value = mock_client
+        result = await list_work_package_relations(10)
+    assert "showing 1 of 24" in result
+
+
+async def test_create_pairs_ids_and_subjects_from_the_response():
+    stored = relation(77, "follows", "precedes", (11, "WP B"), (10, "WP A"))
+    with patch("src.tools.relations.get_client") as mock_get_client:
+        mock_client = AsyncMock()
+        mock_client.create_work_package_relation = AsyncMock(return_value=stored)
+        mock_get_client.return_value = mock_client
         result = await create_work_package_relation(
-            CreateRelationInput(from_id=10, to_id=11, type="relates")
+            CreateRelationInput(from_id=10, to_id=11, type="precedes")
         )
-        assert "77" in result, f"Expected relation ID in result, got: {result}"
-        assert "relates" in result, f"Expected relation type in result, got: {result}"
-        assert "**ID**:" in result, f"Expected ID field label in result, got: {result}"
-        assert "**Type**:" in result, (
-            f"Expected Type field label in result, got: {result}"
-        )
-        print("✅ test_create_relation passed")
+    assert "**ID**: #77" in result
+    assert "**Type**: follows" in result
+    assert "**From**: #11: WP B" in result
+    assert "**To**: #10: WP A" in result
+    assert "**Meaning**: #11 follows #10" in result
+
+
+async def test_get_and_update_show_both_ends():
+    stored = relation(77, "blocks", "blocked", (10, "WP A"), (11, "WP B"))
+    with patch("src.tools.relations.get_client") as mock_get_client:
+        mock_client = AsyncMock()
+        mock_client.get_work_package_relation = AsyncMock(return_value=stored)
+        mock_client.update_work_package_relation = AsyncMock(return_value=stored)
+        mock_get_client.return_value = mock_client
+        results = [
+            await get_work_package_relation(77),
+            await update_work_package_relation(
+                UpdateRelationInput(relation_id=77, description="x")
+            ),
+        ]
+    for result in results:
+        assert "**From**: #10: WP A" in result
+        assert "**To**: #11: WP B" in result
 
 
 async def test_delete_relation():

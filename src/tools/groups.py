@@ -2,29 +2,40 @@
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
-from src.utils.formatting import format_error
+from src.utils.formatting import format_error, format_page_footer, validate_pagination
 
 
 @tracked_tool(tags={"read", "groups", "groups-read", "list_groups"})
-async def list_groups() -> str:
+async def list_groups(offset: int = 0, page_size: int = 20) -> str:
     """List all groups in the OpenProject instance.
+
+    Args:
+        offset: Start row, a multiple of page_size
+        page_size: Rows, max 100
 
     Returns:
         List of groups with IDs and names
     """
     try:
+        if err := validate_pagination(offset, page_size):
+            return err
+
         client = get_client()
-        result = await client.get_groups()
+        result = await client.get_groups(offset=offset, page_size=page_size)
         groups = result.get("_embedded", {}).get("elements", [])
+        total = result.get("total", len(groups))
+        footer = format_page_footer(offset, page_size, len(groups), total)
 
         if not groups:
-            return "No groups found."
+            return "No groups found." + footer
 
-        text = f"✅ **Found {len(groups)} group(s):**\n\n"
+        text = f"✅ **Found {total} group(s):**\n\n"
         for group in groups:
             text += (
                 f"- **{group.get('name', 'Unnamed')}** (ID: {group.get('id', 'N/A')})\n"
             )
+        text += footer
+
         return text
     except Exception as e:
         return format_error(f"Failed to list groups: {e!s}")

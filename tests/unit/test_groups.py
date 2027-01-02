@@ -35,8 +35,8 @@ async def test_get_groups_client():
         client, "_request", new=AsyncMock(return_value=mock_response)
     ) as mock_req:
         result = await client.get_groups()
-        mock_req.assert_called_once_with("GET", "/groups")
-        assert result == mock_response
+        mock_req.assert_called_once_with("GET", "/groups?pageSize=1000&offset=1")
+        assert result["_embedded"] == mock_response["_embedded"]
         print("✅ PASSED: get_groups client")
 
 

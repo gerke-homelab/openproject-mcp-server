@@ -6,6 +6,7 @@ from src.server import get_client
 from src.tool_registry import tracked_tool
 from src.tools.tool_input import ToolInput
 from src.utils.formatting import format_error, format_success
+from src.utils.hal import link_target
 
 
 class UpdateVersionInput(ToolInput):
@@ -63,9 +64,9 @@ async def list_versions(project_id: int) -> str:
 
             text += f"  Status: {version.get('status', 'Unknown')}\n"
 
-            if "_embedded" in version and "definingProject" in version["_embedded"]:
-                project = version["_embedded"]["definingProject"]
-                text += f"  Project: {project.get('name', 'Unknown')}\n"
+            project = link_target(version, "definingProject")
+            if project.title:
+                text += f"  Project: {project.title}\n"
 
             text += "\n"
 

@@ -12,11 +12,14 @@ from src.tools.tool_input import ToolInput
 from src.utils.formatting import (
     format_error,
     format_failure,
+    format_incomplete,
+    format_page_footer,
     format_success,
     format_work_package_detail,
     format_work_package_list,
     validate_pagination,
 )
+from src.utils.hal import activity_author, resolve_user_names
 
 
 # Pydantic models for type-safe input validation
@@ -446,14 +449,7 @@ async def list_work_packages(
         # Format response
         text = format_work_package_list(work_packages)
 
-        # Add pagination info (only when a further page exists AND rows came back,
-        # so the range can never invert to start > end on an out-of-range offset).
-        if total > page_size and work_packages:
-            start = offset + 1
-            end = offset + len(work_packages)
-            text += f"\n📄 **Pagination**: Showing {start}-{end} of {total} total\n"
-            if end < total:
-                text += f"   Use `offset={offset + page_size}` to see next page\n"
+        text += format_page_footer(offset, page_size, len(work_packages), total)
 
         return text
 
@@ -544,14 +540,7 @@ async def search_work_packages(
         text = f"🔍 **Search Results for '{query}'**: Found {total} work package(s)\n\n"
         text += format_work_package_list(work_packages)
 
-        # Add pagination info (only when a further page exists AND rows came back,
-        # so the range can never invert to start > end on an out-of-range offset).
-        if total > page_size and work_packages:
-            start = offset + 1
-            end = offset + len(work_packages)
-            text += f"\n📄 **Pagination**: Showing {start}-{end} of {total} total\n"
-            if end < total:
-                text += f"   Use `offset={offset + page_size}` to see next page\n"
+        text += format_page_footer(offset, page_size, len(work_packages), total)
 
         return text
 
@@ -1051,19 +1040,15 @@ async def list_work_package_activities(work_package_id: int) -> str:
         text = format_success(
             f"Work Package #{work_package_id} Activities ({len(activities)}):\n\n"
         )
+        user_names = await resolve_user_names(client, activities)
 
         for activity in activities:
             activity_id = activity.get("id", "N/A")
             activity_type = activity.get("_type", "Activity")
             created_at = activity.get("createdAt", "Unknown")
 
-            # Get user from _links
-            links = activity.get("_links", {})
-            user_link = links.get("user", {})
-            user_name = user_link.get("title", "Unknown")
-
             text += f"**Activity #{activity_id}** - {activity_type}\n"
-            text += f"  By: {user_name}\n"
+            text += f"  By: {activity_author(activity, user_names)}\n"
             text += f"  Date: {created_at}\n"
 
             # Show comment if available
@@ -1143,14 +1128,20 @@ async def get_work_package(work_package_id: int) -> str:
             form = form_result
 
         relations: list[dict[str, Any]] | None = None
+        relations_note = ""
         if isinstance(relations_result, dict):
+            relations_note = format_incomplete(relations_result)
             relations = relations_result.get("_embedded", {}).get("elements", [])
 
         activities: list[dict[str, Any]] | None = None
         if isinstance(activities_result, dict):
             activities = activities_result.get("_embedded", {}).get("elements", [])
 
-        return format_work_package_detail(wp, form, relations, activities)
+        user_names = await resolve_user_names(client, activities or [], known_from=wp)
+
+        return format_work_package_detail(
+            wp, form, relations, activities, user_names, relations_note
+        )
 
     except Exception as e:
         return format_error(f"Failed to get work package #{work_package_id}: {e!s}")
@@ -1269,6 +1260,7 @@ async def list_overdue_work_packages(
         # Format response
         text = f"⚠️ **Overdue Work Packages**: {total} task(s) past due date\n\n"
         text += format_work_package_list(work_packages, show_days_overdue=True)
+        text += format_incomplete(result)
 
         return text
 
@@ -1384,6 +1376,7 @@ async def list_work_packages_due_soon(
         # Format response
         text = f"⏰ **Work Packages Due Soon**: {total} task(s) due in next {days} day(s)\n\n"
         text += format_work_package_list(work_packages, show_days_until=True)
+        text += format_incomplete(result)
 
         return text
 

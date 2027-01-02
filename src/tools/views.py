@@ -7,33 +7,44 @@ through the Phase C query tools and the web UI.
 
 from src.server import get_client
 from src.tool_registry import tracked_tool
-from src.utils.formatting import format_error
+from src.utils.formatting import format_error, format_page_footer, validate_pagination
 
 
 @tracked_tool(tags={"read", "views", "views-read", "list_views"})
-async def list_views() -> str:
+async def list_views(offset: int = 0, page_size: int = 20) -> str:
     """List all saved views in OpenProject.
 
     Views are named configurations (table, Gantt, calendar, board) that
     wrap a saved query. Use this to discover view IDs for get_view.
 
+    Args:
+        offset: Start row, a multiple of page_size
+        page_size: Rows, max 100
+
     Returns:
         List of views with their IDs, names, and types
     """
     try:
+        if err := validate_pagination(offset, page_size):
+            return err
+
         client = get_client()
-        result = await client.get_views()
+        result = await client.get_views(offset=offset, page_size=page_size)
         views = result.get("_embedded", {}).get("elements", [])
+        total = result.get("total", len(views))
+        footer = format_page_footer(offset, page_size, len(views), total)
 
         if not views:
-            return "No views found."
+            return "No views found." + footer
 
-        text = f"✅ **Views ({len(views)}):**\n\n"
+        text = f"✅ **Views ({total}):**\n\n"
         for v in views:
             vtype = v.get("_links", {}).get("viewType", {}).get("title", "Unknown")
             starred = " ⭐" if v.get("starred") else ""
             public = " (public)" if v.get("public") else ""
             text += f"- **{v.get('name', 'Unnamed')}**{starred}{public} (ID: {v.get('id', 'N/A')}, type: {vtype})\n"
+        text += footer
+
         return text
 
     except Exception as e:
