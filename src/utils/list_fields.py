@@ -82,10 +82,9 @@ async def _read_side_data(
     query = f"{endpoint}?offset=1&" + (f"filters={quote(filters)}&" if filters else "")
 
     async def read_ids(sort_by: list[list[str]], group: str = "") -> list[int] | None:
-        answer = await client._request(
-            "GET",
+        answer = await client.get(
             f"{query}{group}sortBy={quote(json.dumps(sort_by))}"
-            f"&select=total,elements/id&pageSize={_MAX_ROWS}",
+            f"&select=total,elements/id&pageSize={_MAX_ROWS}"
         )
         ids = [row["id"] for row in answer["_embedded"]["elements"]]
         return ids if len(ids) == answer["total"] else None
@@ -95,9 +94,7 @@ async def _read_side_data(
         async with asyncio.TaskGroup() as tasks:
             up = tasks.create_task(read_ids([["id", "asc"]], grouped))
             down = tasks.create_task(read_ids([["id", "desc"]], grouped))
-            groups = tasks.create_task(
-                client._request("GET", f"{query}{grouped}pageSize=0")
-            )
+            groups = tasks.create_task(client.get(f"{query}{grouped}pageSize=0"))
             newest = tasks.create_task(read_ids(_NEWEST_FIRST)) if newest_first else up
     ascending, descending, by_age = up.result(), down.result(), newest.result()
     if ascending is None or descending is None or by_age is None:

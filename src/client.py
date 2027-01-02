@@ -1113,6 +1113,10 @@ class OpenProjectClient:
                 e.status,
             ) from e
 
+    async def get(self, endpoint: str) -> dict:
+        """Read an endpoint. A write needs its own method, which checks its result."""
+        return await self._request("GET", endpoint)
+
     async def get_selected(
         self,
         endpoint: str,
@@ -2916,6 +2920,14 @@ class OpenProjectClient:
     async def get_category(self, category_id: int) -> dict:
         """Get a single category by ID."""
         return await self._request("GET", f"/categories/{category_id}")
+
+    async def get_project_budgets(self, project_id: int) -> dict:
+        """List the budgets of a project."""
+        return await self._request("GET", f"/projects/{project_id}/budgets")
+
+    async def get_budget(self, budget_id: int) -> dict:
+        """Get a single budget by ID."""
+        return await self._request("GET", f"/budgets/{budget_id}")
 
     # ── Phase G: views ──────────────────────────────────────────────────────
 

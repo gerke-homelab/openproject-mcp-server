@@ -18,7 +18,9 @@ async def test_list_budgets_with_results():
         {"id": 2, "subject": "Q3 Budget"},
     ]
     mock = _mock_client()
-    mock._request = AsyncMock(return_value={"_embedded": {"elements": budgets}})
+    mock.get_project_budgets = AsyncMock(
+        return_value={"_embedded": {"elements": budgets}}
+    )
     with patch("src.tools.costs.get_client", return_value=mock):
         from src.tools.costs import list_budgets
 
@@ -26,12 +28,12 @@ async def test_list_budgets_with_results():
         assert "Q2 Budget" in result
         assert "Q3 Budget" in result
         assert "✅" in result
-        mock._request.assert_called_once_with("GET", "/projects/4/budgets")
+        mock.get_project_budgets.assert_called_once_with(4)
 
 
 async def test_list_budgets_empty():
     mock = _mock_client()
-    mock._request = AsyncMock(return_value={"_embedded": {"elements": []}})
+    mock.get_project_budgets = AsyncMock(return_value={"_embedded": {"elements": []}})
     with patch("src.tools.costs.get_client", return_value=mock):
         from src.tools.costs import list_budgets
 
@@ -46,7 +48,7 @@ async def test_get_budget():
         "_links": {"project": {"title": "infrastructure"}},
     }
     mock = _mock_client()
-    mock._request = AsyncMock(return_value=budget)
+    mock.get_budget = AsyncMock(return_value=budget)
     with patch("src.tools.costs.get_client", return_value=mock):
         from src.tools.costs import get_budget
 
@@ -54,12 +56,12 @@ async def test_get_budget():
         assert "Q2 Budget" in result
         assert "infrastructure" in result
         assert "✅" in result
-        mock._request.assert_called_once_with("GET", "/budgets/1")
+        mock.get_budget.assert_called_once_with(1)
 
 
 async def test_get_budget_error():
     mock = _mock_client()
-    mock._request = AsyncMock(side_effect=Exception("API Error 404: not found"))
+    mock.get_budget = AsyncMock(side_effect=Exception("API Error 404: not found"))
     with patch("src.tools.costs.get_client", return_value=mock):
         from src.tools.costs import get_budget
 

@@ -1235,7 +1235,7 @@ async def _optional(
 async def _read_schema(client: Any, wp: dict[str, Any]) -> dict[str, Any]:
     """Read the schema of a work package, which names its custom fields."""
     path = wp["_links"]["schema"]["href"].partition("/api/v3")[2]
-    schema: dict[str, Any] = await client._request("GET", path)
+    schema: dict[str, Any] = await client.get(path)
     return schema
 
 
