@@ -30,28 +30,28 @@ async def test_get_queries_with_project(client):
 
 
 @pytest.mark.asyncio
-async def test_get_query(client):
+async def test_get_query_leaves_out_the_results(client):
     mock = {"id": 7, "name": "My query"}
     with patch.object(client, "_request", new=AsyncMock(return_value=mock)) as req:
         result = await client.get_query(7)
-        req.assert_called_once_with("GET", "/queries/7")
+        req.assert_called_once_with("GET", "/queries/7?pageSize=0")
         assert result == mock
 
 
 @pytest.mark.asyncio
-async def test_get_default_query(client):
+async def test_get_default_query_leaves_out_the_results(client):
     mock = {"id": 1, "name": "Default"}
     with patch.object(client, "_request", new=AsyncMock(return_value=mock)) as req:
         await client.get_default_query()
-        req.assert_called_once_with("GET", "/queries/default")
+        req.assert_called_once_with("GET", "/queries/default?pageSize=0")
 
 
 @pytest.mark.asyncio
-async def test_get_default_query_project(client):
+async def test_get_default_query_of_project_leaves_out_the_results(client):
     mock = {"id": 2, "name": "Default (project)"}
     with patch.object(client, "_request", new=AsyncMock(return_value=mock)) as req:
         await client.get_default_query(project_id=4)
-        req.assert_called_once_with("GET", "/projects/4/queries/default")
+        req.assert_called_once_with("GET", "/projects/4/queries/default?pageSize=0")
 
 
 @pytest.mark.asyncio
