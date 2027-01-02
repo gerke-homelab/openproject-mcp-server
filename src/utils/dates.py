@@ -1,4 +1,4 @@
-"""The clock and the date parameter that the tools share."""
+"""The clock and the date and time parameters that the tools share."""
 
 import json
 import re
@@ -52,3 +52,18 @@ def _check_iso_date(value: str) -> str:
 
 
 IsoDate = Annotated[str, AfterValidator(_check_iso_date)]
+
+
+def _check_iso_time(value: str) -> str:
+    try:
+        datetime.fromisoformat(value)
+    except ValueError:
+        got = json.dumps(value, ensure_ascii=False)
+        raise ValueError(
+            f"must be an ISO 8601 time, for example 2027-02-01T09:00:00Z or "
+            f"2027-02-01T09:00:00+01:00. Got: {got}"
+        ) from None
+    return value
+
+
+IsoTime = Annotated[str, AfterValidator(_check_iso_time)]

@@ -14,6 +14,7 @@ from src.utils.formatting import (
     format_error,
     format_failure,
     format_incomplete,
+    format_notes,
     format_success,
 )
 
@@ -213,7 +214,8 @@ async def create_file_links(input: CreateFileLinksInput) -> str:
 
     Requires a configured file storage. Use list_storages to find the storage_id,
     then supply file metadata from that storage's file browser. A file that is
-    linked already keeps its link and the old data of that link.
+    linked already keeps its link, and OpenProject updates the data of that link
+    from the storage.
 
     Args:
         input: Work package ID, storage ID, and list of file objects to link
@@ -237,7 +239,7 @@ async def create_file_links(input: CreateFileLinksInput) -> str:
         return format_success(
             f"Work package #{input.work_package_id} has links to {len(linked)} "
             f"file(s) of this call."
-        )
+        ) + format_notes(result)
 
     except Exception as e:
         if str(e).startswith("API Error 404"):

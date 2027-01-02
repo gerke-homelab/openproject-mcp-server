@@ -467,6 +467,14 @@ async def test_other_reminder_time_is_reported(stored):
         )
 
 
+async def test_blank_news_description_is_sent_as_openproject_stores_it():
+    answer = {"id": 42, "description": {"raw": ""}}
+    await _client(answer).create_news({"description": " \n"})
+    await _client(answer).update_news(42, {"description": " \n"})
+    with pytest.raises(ValueNotStoredError, match="description: asked for ' d '"):
+        await _client(answer).update_news(42, {"description": " d "})
+
+
 async def test_invisible_characters_are_removed_as_openproject_does():
     api = FakeApi(projects__5={"lockVersion": 1}, documents__7={"title": "t"})
     await api.client.create_project({"name": "a  b", "identifier": "\u200bsi\x00te"})
@@ -663,7 +671,7 @@ async def test_file_data_is_sent_where_openproject_reads_it():
     ]
 
 
-async def test_old_data_of_a_file_that_was_linked_already_is_reported():
+async def test_old_data_of_a_file_that_was_linked_already_is_a_note():
     stored = _files_answer(
         STORED_FILE, {"id": "404", "name": "old.txt", "mimeType": None}
     )
@@ -672,16 +680,28 @@ async def test_old_data_of_a_file_that_was_linked_already_is_reported():
         _links(FILE, {"originId": "404", "name": "new.txt"}),
         stored,
     )
-    assert "name of file 404: asked for 'new.txt', stored 'old.txt'" in text
-    assert "delete the file link and create it again" in text
+    assert text.startswith("✅ Work package #5 has links to 2 file(s) of this call.")
+    assert "other data than the call sent: name of file 404: 'old.txt'." in text
+    assert "reads the data from the storage again" in text
     assert "5503" not in text
-    assert "not found" not in text
+    assert "delete" not in text
+
+
+async def test_file_that_was_not_linked_is_reported():
+    text = await _run(
+        create_file_links,
+        _links(FILE, {"originId": "404", "name": "new.txt"}),
+        _files_answer(STORED_FILE),
+    )
+    assert "id of file 404: asked for '404', stored nothing" in text
+    assert "link only the files that are missing" in text
+    assert "5503" not in text
 
 
 async def test_answer_without_the_files_is_not_a_failed_write():
     text = await _run(create_file_links, _links(FILE), {"_type": "Collection"})
     assert "The list of file links was saved, but OpenProject did not store" in text
-    assert "name of file 5503: asked for 'logo.png', stored nothing" in text
+    assert "id of file 5503: asked for '5503', stored nothing" in text
     assert "Failed to" not in text
 
 

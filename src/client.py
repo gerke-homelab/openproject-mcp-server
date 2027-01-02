@@ -304,6 +304,11 @@ def _remove_invisible(text: str) -> str:
     return _INVISIBLE.sub("", text)
 
 
+def _empty_if_blank(text: str) -> str:
+    """Return an empty text for a text of only whitespace, as OpenProject does."""
+    return text if text.strip() else ""
+
+
 def _link_to(collection: str, resource_id: int | str | None) -> dict[str, str | None]:
     """Build a HAL link to a resource; an ID of None builds the link that clears it."""
     if resource_id is None:
@@ -486,8 +491,8 @@ _DEFAULT_REMEDY = "Do not repeat the call; correct the stored values if necessar
 _REMEDIES = {
     "Attachment": "Delete the attachment and upload it again.",
     "The list of file links": (
-        "A file that was linked already keeps its old data. To change it, delete the "
-        "file link and create it again."
+        "List the file links of the work package, and link only the files that are "
+        "missing."
     ),
 }
 
@@ -645,6 +650,11 @@ def _values_by_file(files: list[dict]) -> dict[str, Any]:
         for file in files
         for name, value in file.items()
     }
+
+
+def _linked_file_data(answer: dict) -> dict[str, Any]:
+    links = answer.get("_embedded", {}).get("elements", [])
+    return _values_by_file([link["originData"] for link in links])
 
 
 class OpenProjectClient:
@@ -2515,7 +2525,7 @@ class OpenProjectClient:
         if "summary" in data:
             payload["summary"] = data["summary"]
         if "description" in data:
-            payload["description"] = {"raw": data["description"]}
+            payload["description"] = {"raw": _empty_if_blank(data["description"])}
 
         # Set project link (required)
         if "project" in data:
@@ -2547,7 +2557,7 @@ class OpenProjectClient:
         if "summary" in data:
             payload["summary"] = data["summary"]
         if "description" in data:
-            payload["description"] = {"raw": data["description"]}
+            payload["description"] = {"raw": _empty_if_blank(data["description"])}
 
         result = await self._request("PATCH", f"/news/{news_id}", payload)
         _verify_stored(result, payload, "News entry", "updated")
@@ -3078,23 +3088,31 @@ class OpenProjectClient:
         result = await self._request(
             "POST", f"/work_packages/{work_package_id}/file_links", payload
         )
-        sent = _values_by_file(files)
+        sent, stored = _values_by_file(files), _linked_file_data(result)
         _verify_stored(
-            _values_by_file(
-                [
-                    link["originData"]
-                    for link in result.get("_embedded", {}).get("elements", [])
-                ]
-            ),
-            sent,
+            _linked_file_data(result),
+            {name: value for name, value in sent.items() if name.startswith("id ")},
             "The list of file links",
             "saved",
-            {
-                name: {"type": "DateTime"}
-                for name in sent
-                if name.startswith(("createdAt ", "lastModifiedAt "))
-            },
         )
+        old_data = [
+            f"{name}: {_describe(stored.get(name))}"
+            for name, value in sent.items()
+            if not _is_stored(
+                value,
+                stored.get(name),
+                "DateTime"
+                if name.startswith(("createdAt ", "lastModifiedAt "))
+                else None,
+            )
+        ]
+        if old_data:
+            result["_notes"] = [
+                f"OpenProject shows other data than the call sent: "
+                f"{'; '.join(old_data)}. A file that was linked already keeps its "
+                f"link. OpenProject reads the data from the storage again when it "
+                f"lists the file links for a user who can read the file there."
+            ]
         return result
 
     async def delete_file_link(self, file_link_id: int) -> bool:
