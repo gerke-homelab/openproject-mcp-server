@@ -110,7 +110,7 @@ async def _serving():
     server = _Server()
     app = web.Application()
     app.router.add_route("*", "/{path:.*}", server.handle)
-    runner = web.AppRunner(app, handler_cancellation=True)
+    runner = web.AppRunner(app, handler_cancellation=True, shutdown_timeout=0.1)
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", 0)
     await site.start()
@@ -325,14 +325,16 @@ async def test_upload_has_a_longer_time_limit_than_other_requests():
         server.answers_after = {PROJECT: "never", UPLOAD: "released"}
         client = OpenProjectClient(base_url=server.url, api_key="k")
         with time_limit(1):
+            limit = current_time_limit()
             upload = asyncio.ensure_future(
                 client.upload_attachment("work_packages", 929, b"x", "a.txt")
             )
             await asyncio.wait_for(server.arrived[UPLOAD].wait(), 10)
             with pytest.raises(Exception, match=r"^Timeout accessing"):
-                await client._request("GET", "/projects/1")
-            while current_time_limit().remaining() > 0:
-                await asyncio.sleep(0.05)
+                await asyncio.wait_for(client._request("GET", "/projects/1"), 10)
+            assert current_time_limit() is limit
+            await asyncio.sleep(max(0, limit.remaining()))
+            assert limit.remaining() <= 0
             server.arrived["released"].set()
             assert await asyncio.wait_for(upload, 10) == {"id": 3}
 
